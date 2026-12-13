@@ -1,0 +1,277 @@
+import XCTest
+import simd
+@testable import GuiderCore
+
+final class MeshTests: XCTestCase {
+    static let tetra = Mesh(vertices: [
+        SIMD3(0, 0, 0), SIMD3(0, 10, 0), SIMD3(10, 0, 0),
+        SIMD3(0, 0, 0), SIMD3(10, 0, 0), SIMD3(0, 0, 10),
+        SIMD3(0, 0, 0), SIMD3(0, 0, 10), SIMD3(0, 10, 0),
+        SIMD3(10, 0, 0), SIMD3(0, 10, 0), SIMD3(0, 0, 10),
+    ])
+
+    func testBinarySTLRoundTrip() throws {
+        let data = STLWriter.binaryData(for: Self.tetra)
+        XCTAssertEqual(data.count, 84 + 4 * 50)
+        let back = try MeshLoader.loadSTL(data: data)
+        XCTAssertEqual(back.vertices, Self.tetra.vertices)
+    }
+
+    func testBinarySTLStartingWithSolidIsStillBinary() throws {
+        var data = STLWriter.binaryData(for: Self.tetra)
+        data.replaceSubrange(0..<5, with: Data("solid".utf8))
+        XCTAssertEqual(try MeshLoader.loadSTL(data: data).triangleCount, 4)
+    }
+
+    func testASCIISTL() throws {
+        let text = """
+            solid t
+              facet normal 0 0 1
+                outer loop
+                  vertex 0 0 0
+                  vertex 1 0 0
+                  vertex 0 1.5 0
+                endloop
+              endfacet
+            endsolid t
+            """
+        let m = try MeshLoader.loadSTL(data: Data(text.utf8))
+        XCTAssertEqual(m.vertices, [SIMD3(0, 0, 0), SIMD3(1, 0, 0), SIMD3(0, 1.5, 0)])
+    }
+
+    func testOBJQuadIsTriangulated() throws {
+        let text = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1/1/1 2/2/2 3/3/3 -1\n"
+        let m = try MeshLoader.loadOBJ(data: Data(text.utf8))
+        XCTAssertEqual(m.triangleCount, 2)
+        XCTAssertEqual(m.vertices[5], SIMD3(0, 1, 0))
+    }
+
+    func test3MFUnitsComponentsAndTransforms() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "tetra-cm", withExtension: "3mf", subdirectory: "Fixtures"))
+        let m = try MeshLoader.load(url: url)
+        XCTAssertEqual(m.triangleCount, 4)
+        // 1 cm tetra, moved 2 cm in X by its component and 3 cm in Y by the build item.
+        XCTAssertEqual(m.bounds.min, SIMD3(20, 30, 0))
+        XCTAssertEqual(m.bounds.max, SIMD3(30, 40, 10))
+    }
+
+    func testUnsupportedExtension() {
+        XCTAssertThrowsError(try MeshLoader.load(url: URL(fileURLWithPath: "/tmp/x.step")))
+    }
+
+    func testMirrorFlipsWinding() {
+        let mirror = simd_float4x4(diagonal: SIMD4(-1, 1, 1, 1))
+        let n0 = Self.tetra.normal(ofTriangle: 3)
+        let n1 = Self.tetra.transformed(by: mirror).normal(ofTriangle: 3)
+        XCTAssertEqual(n1.x, -n0.x, accuracy: 1e-5)
+        XCTAssertEqual(n1.y, n0.y, accuracy: 1e-5)
+    }
+}
+
+final class PlateTests: XCTestCase {
+    func testModelIsCentredAndRestsOnBed() {
+        var m = PlacedModel(name: "t", mesh: MeshTests.tetra)
+        m.position = SIMD2(20, -10)
+        let b = m.placedBounds
+        XCTAssertEqual(b.min.z, 0, accuracy: 1e-4)
+        XCTAssertEqual(b.center.x, 20, accuracy: 1e-4)
+        XCTAssertEqual(b.center.y, -10, accuracy: 1e-4)
+    }
+
+    func testScaleAndRotate() {
+        var m = PlacedModel(name: "t", mesh: MeshTests.tetra)
+        m.scale = 2
+        m.rotate(degrees: 90, axis: SIMD3(1, 0, 0))
+        let s = m.placedBounds.size
+        XCTAssertEqual(s.x, 20, accuracy: 1e-3)
+        XCTAssertEqual(s.y, 20, accuracy: 1e-3)
+        XCTAssertEqual(s.z, 20, accuracy: 1e-3)
+        XCTAssertEqual(m.placedBounds.min.z, 0, accuracy: 1e-4)
+    }
+
+    func testLayFlatPutsChosenFaceOnBed() {
+        var m = PlacedModel(name: "t", mesh: MeshTests.tetra)
+        // Triangle 3 is the slanted face; after laying flat its normal points down.
+        let world = m.placedMesh.normal(ofTriangle: 3)
+        m.layFlat(worldNormal: world)
+        let n = m.placedMesh.normal(ofTriangle: 3)
+        XCTAssertEqual(n.z, -1, accuracy: 1e-4)
+        XCTAssertEqual(m.placedBounds.min.z, 0, accuracy: 1e-4)
+    }
+
+    func testBedLimits() {
+        var m = PlacedModel(name: "Big", mesh: MeshTests.tetra)
+        XCTAssertEqual(PlateCheck.problems([m]), [])
+        m.position = SIMD2(138, 0)
+        XCTAssertEqual(PlateCheck.problems([m]), ["Big hangs over the edge of the bed."])
+        m.position = .zero
+        m.scale = 31
+        XCTAssertTrue(PlateCheck.problems([m]).contains("Big is taller than the printer's 300 mm."))
+    }
+}
+
+final class GXTests: XCTestCase {
+    func flashPrintSample() throws -> Data {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "flashprint5-guider2-header", withExtension: "bin", subdirectory: "Fixtures"))
+        return try Data(contentsOf: url)
+    }
+
+    /// FlashPrint 5's header for a Guider II PLA print, rebuilt field by field, must match byte for byte.
+    func testHeaderMatchesFlashPrint5() throws {
+        let sample = try flashPrintSample()
+        let h = GXWriter.Header(printSeconds: 18421, filamentMM: 34133, layerHeightMicrons: 300, shells: 2,
+                                printSpeed: 80, bedTemp: 40, nozzleTemp: 210, materialCode: 1)
+        let ours = GXWriter.data(header: h, thumbnailBMP: BMP.blankThumbnail(), gcode: "")
+        XCTAssertEqual([UInt8](ours.prefix(58)), [UInt8](sample.prefix(58)))
+    }
+
+    /// Our BMP header must match the one FlashPrint embeds.
+    func testThumbnailHeaderMatchesFlashPrint5() throws {
+        let sample = try flashPrintSample()
+        let bmp = BMP.blankThumbnail()
+        XCTAssertEqual(bmp.count, 14454)
+        XCTAssertEqual([UInt8](bmp.prefix(54)), [UInt8](sample[58..<112]))
+    }
+
+    func testBMPRowsAreBottomUpBGR() {
+        var rgba = [UInt8](repeating: 0, count: 2 * 2 * 4)
+        rgba[0...2] = [255, 0, 0]  // top-left red
+        let bmp = BMP.data(width: 2, height: 2, rgba: rgba)
+        // Row size pads 6 bytes to 8; the top row is stored second.
+        XCTAssertEqual(Array(bmp[(54 + 8)..<(54 + 11)]), [0, 0, 255])
+    }
+
+    func testRoundTrip() throws {
+        var s = PrintSettings()
+        s.material = .abs
+        s.quality = .fine
+        let h = GXWriter.Header(settings: s, printSeconds: 3600, filamentMM: 1234.4)
+        let d = GXWriter.data(header: h, thumbnailBMP: BMP.blankThumbnail(), gcode: "N1 M107\n")
+        let parsed = try XCTUnwrap(GXWriter.parseHeader(d))
+        XCTAssertEqual(parsed.header, h)
+        XCTAssertEqual(h.bedTemp, 105)
+        XCTAssertEqual(h.nozzleTemp, 230)
+        XCTAssertEqual(h.layerHeightMicrons, 120)
+        XCTAssertEqual(h.materialCode, 0)
+        XCTAssertEqual(String(decoding: parsed.gcode, as: UTF8.self), "N1 M107\n")
+    }
+}
+
+final class GcodeTests: XCTestCase {
+    let prusa = """
+        ; generated by PrusaSlicer
+        M118 X0 Y0 Z0 T0
+        M140 S40 T0
+        M104 S210 T0
+        G90
+        G1 Z50.000 F420
+        M6 T0
+        G92 E0
+        M107
+        G21 ; set units to millimeters
+        M82 ; use absolute distances for extrusion
+        G92 E0
+        ;LAYER_CHANGE
+        ;Z:0.3
+        G1 Z.3 F720
+        G1 X-10 Y-20 F6000
+        G1 X10 Y-20 E1.5 F900
+        G1 X12 Y5 E3.0
+        G1 E1.7 F1800
+        ;LAYER_CHANGE
+        ;Z:0.48
+        G1 X5 Y5 Z.48 F6000
+        M106 S255
+        G0 X-3 Y4
+        G1 E3.0 F1800
+        G1 X-3 Y-30 E4.25 F1200
+        M104 S205
+        M109 S215
+        M190 R50
+        M106 S0
+        G92 E0
+        G1 X0 Y0 E2.0
+        M84
+        ; estimated printing time (normal mode) = 1h 2m 3s
+        """
+
+    func testConversion() throws {
+        let r = try FlashForgeGcode.convert(prusa)
+        let lines = r.gcode.split(separator: "\n").map(String.init)
+        let body = lines.filter { $0.hasPrefix("N") }.map { String($0.drop(while: { $0 != " " }).dropFirst()) }
+
+        XCTAssertEqual(body.first, "M118 X12.00 Y30.00 Z0.48 T0")
+        XCTAssertTrue(lines[0].hasPrefix(";generated by GuiderSlicer"))
+        XCTAssertTrue(lines.contains(";machine_type: Guider II"))
+        XCTAssertEqual(r.layerCount, 2)
+        XCTAssertEqual(r.printSeconds, 3723)
+        XCTAssertEqual(r.dropped, ["G21": 1, "M82": 1])
+
+        // Z moves are capped at F420 and split from XY moves.
+        XCTAssertTrue(body.contains("G1 Z.3 F420"))
+        XCTAssertTrue(body.contains("G1 Z.48 F420"))
+        XCTAssertTrue(body.contains("G1 X5 Y5 F6000"))
+        // The first move after a Z move restores the previous feed rate.
+        let afterZ = try XCTUnwrap(body.firstIndex(of: "G1 Z.3 F420"))
+        XCTAssertEqual(body[afterZ + 1], "G1 X-10 Y-20 F6000")
+        // G0 becomes G1; the fan is on/off only.
+        XCTAssertTrue(body.contains("G1 X-3 Y4"))
+        XCTAssertTrue(body.contains("M106"))
+        XCTAssertTrue(body.contains("M107"))
+        // Temperatures carry T0, and set-and-wait becomes set + FlashForge wait.
+        XCTAssertTrue(body.contains("M104 S205 T0"))
+        XCTAssertEqual(Array(body[body.firstIndex(of: "M104 S215 T0")!...].prefix(2)), ["M104 S215 T0", "M6 T0"])
+        XCTAssertEqual(Array(body[body.firstIndex(of: "M140 S50 T0")!...].prefix(2)), ["M140 S50 T0", "M7 T0"])
+        XCTAssertEqual(body.last, "M18")
+        // Filament: 4.25 mm before the reset, then 2.0 more.
+        XCTAssertEqual(r.filamentMM, 6.25, accuracy: 1e-9)
+        // Line numbers run from 1 without gaps.
+        let numbers = lines.filter { $0.hasPrefix("N") }.map { Int($0.dropFirst().prefix { $0 != " " })! }
+        XCTAssertEqual(numbers, Array(1...numbers.count))
+    }
+
+    func testRelativeExtrusionIsRejected() {
+        XCTAssertThrowsError(try FlashForgeGcode.convert("M83\nG1 X1 Y1 E1"))
+    }
+
+    func testEstimateParsing() {
+        XCTAssertEqual(FlashForgeGcode.parseEstimate("; estimated printing time (normal mode) = 1d 0h 0m 5s"), 86405)
+        XCTAssertNil(FlashForgeGcode.parseEstimate("; estimated first layer printing time = 5m"))
+    }
+}
+
+final class ProfileTests: XCTestCase {
+    func value(_ key: String, in ini: String) -> String? {
+        ini.split(separator: "\n").first { $0.hasPrefix(key + " = ") }.map { String($0.dropFirst(key.count + 3)) }
+    }
+
+    func testProfileFollowsSettings() {
+        var s = PrintSettings()
+        s.material = .abs
+        s.supports = .buildPlateOnly
+        s.adhesion = .brim
+        s.infillPercent = 30
+        s.zOffset = 0.1
+        let ini = GuiderProfile.ini(for: s)
+        XCTAssertEqual(value("bed_shape", in: ini), "-140x-125,140x-125,140x125,-140x125")
+        XCTAssertEqual(value("temperature", in: ini), "230")
+        XCTAssertEqual(value("bed_temperature", in: ini), "105")
+        XCTAssertEqual(value("cooling", in: ini), "0")
+        XCTAssertEqual(value("support_material", in: ini), "1")
+        XCTAssertEqual(value("support_material_buildplate_only", in: ini), "1")
+        XCTAssertEqual(value("brim_width", in: ini), "6")
+        XCTAssertEqual(value("fill_density", in: ini), "30%")
+        XCTAssertEqual(value("z_offset", in: ini), "0.1")
+        XCTAssertEqual(value("use_relative_e_distances", in: ini), "0")
+        XCTAssertTrue(value("start_gcode", in: ini)!.contains("M651 S255\\nM108 T0"))
+        XCTAssertFalse(ini.contains("\n\n"))
+    }
+
+    func testMaterialChangeResetsTemperatures() {
+        var s = PrintSettings()
+        s.nozzleTemp = 199
+        s.material = .petg
+        XCTAssertEqual(s.nozzleTemp, 240)
+        XCTAssertEqual(s.bedTemp, 70)
+    }
+}

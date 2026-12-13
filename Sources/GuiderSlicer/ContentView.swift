@@ -1,0 +1,142 @@
+import GuiderCore
+import simd
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ContentView: View {
+    @ObservedObject var store: PlateStore
+    @State private var dropTargeted = false
+
+    var body: some View {
+        HSplitView {
+            VStack(spacing: 0) {
+                ZStack(alignment: .topLeading) {
+                    BedView(store: store)
+                    if store.models.isEmpty {
+                        emptyHint
+                    }
+                    if store.layFlatMode {
+                        Text("Click the face that should rest on the bed")
+                            .padding(8)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                            .padding(12)
+                    }
+                }
+                .overlay {
+                    if dropTargeted {
+                        RoundedRectangle(cornerRadius: 6).stroke(Color.accentColor, lineWidth: 3).padding(4)
+                    }
+                }
+                .onDrop(of: [.fileURL], isTargeted: $dropTargeted, perform: handleDrop)
+                StatusBar(store: store)
+            }
+            .frame(minWidth: 520)
+
+            SettingsPanel(store: store)
+                .frame(minWidth: 280, idealWidth: 300, maxWidth: 360)
+        }
+        .toolbar { toolbar }
+        .alert("GuiderSlicer", isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })) {
+            Button("OK") { store.errorMessage = nil }
+        } message: {
+            Text(store.errorMessage ?? "")
+        }
+    }
+
+    private var emptyHint: some View {
+        VStack(spacing: 6) {
+            Text("Drop STL, OBJ or 3MF files here").font(.title3)
+            Text("or press ⌘O").foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigation) {
+            Button { store.showOpenPanel() } label: { Label("Add Model", systemImage: "plus") }
+                .help("Add models to the bed (⌘O)")
+        }
+        ToolbarItemGroup {
+            let none = store.selectedIndex == nil
+            Button { store.centerSelected() } label: { Label("Centre", systemImage: "scope") }
+                .help("Move the selected model to the centre of the bed").disabled(none)
+            Button { store.layFlatMode.toggle() } label: {
+                Label("Lay Flat", systemImage: store.layFlatMode ? "square.stack.3d.down.forward.fill" : "square.stack.3d.down.forward")
+            }
+            .help("Click a face of the model to put it on the bed").disabled(none)
+            Menu {
+                Button("Rotate 90° about X") { store.rotateSelected(axis: SIMD3(1, 0, 0)) }
+                Button("Rotate 90° about Y") { store.rotateSelected(axis: SIMD3(0, 1, 0)) }
+                Button("Rotate 90° about Z") { store.rotateSelected(axis: SIMD3(0, 0, 1)) }
+                Divider()
+                Button("Reset Rotation and Scale") { store.resetSelected() }
+            } label: { Label("Rotate", systemImage: "rotate.3d") }
+                .help("Rotate the selected model").disabled(none)
+            Button { store.removeSelected() } label: { Label("Remove", systemImage: "trash") }
+                .help("Remove the selected model (⌫)").disabled(none)
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Button { store.sliceAndSave() } label: {
+                if store.isSlicing {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Label("Slice", systemImage: "square.and.arrow.down")
+                }
+            }
+            .help("Slice and save a .gx file for the Guider II (⌘E)")
+            .disabled(store.models.isEmpty || store.isSlicing)
+        }
+    }
+
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        for p in providers {
+            _ = p.loadObject(ofClass: URL.self) { url, _ in
+                guard let url, MeshLoader.supportedExtensions.contains(url.pathExtension.lowercased()) else { return }
+                Task { @MainActor in store.add(urls: [url]) }
+            }
+        }
+        return true
+    }
+}
+
+struct StatusBar: View {
+    @ObservedObject var store: PlateStore
+
+    var body: some View {
+        HStack(spacing: 14) {
+            if let i = store.selectedIndex {
+                let s = store.models[i].placedBounds.size
+                Text(store.models[i].name).fontWeight(.medium).lineLimit(1)
+                Text(String(format: "%.1f × %.1f × %.1f mm", s.x, s.y, s.z)).monospacedDigit()
+            } else {
+                Text(store.models.isEmpty ? "No models" : "\(store.models.count) model\(store.models.count == 1 ? "" : "s")")
+            }
+            Spacer()
+            if let p = store.problems.first {
+                Label(p, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).lineLimit(1)
+            } else if let s = store.lastSlice {
+                Label("Saved \(s.file.lastPathComponent): \(Self.duration(s.seconds)), \(String(format: "%.1f m · %.0f g", s.metres, s.grams))",
+                      systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                    .lineLimit(1)
+                    .help(s.warnings.joined(separator: "\n"))
+            } else if !store.engineInstalled {
+                Label("PrusaSlicer not found: needed for slicing", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.bar)
+    }
+
+    static func duration(_ seconds: Int) -> String {
+        let h = seconds / 3600, m = (seconds % 3600) / 60
+        return h > 0 ? "\(h) h \(m) min" : "\(max(m, 1)) min"
+    }
+}

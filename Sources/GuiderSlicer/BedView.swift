@@ -1,0 +1,173 @@
+import AppKit
+import GuiderCore
+import SceneKit
+import SwiftUI
+import simd
+
+/// The 3D bed. Drag a model to move it; drag empty space to orbit, scroll to zoom.
+struct BedView: NSViewRepresentable {
+    @ObservedObject var store: PlateStore
+
+    func makeCoordinator() -> Coordinator { Coordinator(store: store) }
+
+    func makeNSView(context: Context) -> BedSCNView {
+        let view = BedSCNView(frame: .zero, options: nil)
+        view.coordinator = context.coordinator
+        view.scene = context.coordinator.scene
+        view.backgroundColor = Palette.background
+        view.allowsCameraControl = true
+        view.defaultCameraController.interactionMode = .orbitTurntable
+        view.defaultCameraController.inertiaEnabled = false
+        view.antialiasingMode = .multisampling4X
+        view.pointOfView = context.coordinator.cameraNode
+        view.defaultCameraController.target = SCNVector3(0, 40, 0)
+        context.coordinator.update(view: view)
+        return view
+    }
+
+    func updateNSView(_ view: BedSCNView, context: Context) {
+        context.coordinator.update(view: view)
+    }
+
+    @MainActor
+    final class Coordinator {
+        let store: PlateStore
+        let scene = SCNScene()
+        /// Bed coordinates (X right, Y back, Z up) inside SceneKit's Y-up world.
+        let bedRoot = SCNNode()
+        let cameraNode = SCNNode()
+        private var nodes: [UUID: SCNNode] = [:]
+        private var lastRevision = -1
+        private var lastSelection: UUID?
+
+        init(store: PlateStore) {
+            self.store = store
+            bedRoot.eulerAngles.x = -CGFloat.pi / 2
+            scene.rootNode.addChildNode(bedRoot)
+            bedRoot.addChildNode(SceneBuilding.bedNode())
+            SceneBuilding.addLights(to: scene.rootNode)
+
+            let camera = SCNCamera()
+            camera.zNear = 1
+            camera.zFar = 5000
+            camera.fieldOfView = 40
+            cameraNode.camera = camera
+            cameraNode.position = SCNVector3(0, 330, 430)
+            cameraNode.look(at: SCNVector3(0, 40, 0))
+            scene.rootNode.addChildNode(cameraNode)
+        }
+
+        func update(view: SCNView) {
+            guard store.revision != lastRevision || store.selectedID != lastSelection else { return }
+            lastRevision = store.revision
+            lastSelection = store.selectedID
+            let live = Set(store.models.map(\.id))
+            for (id, node) in nodes where !live.contains(id) {
+                node.removeFromParentNode()
+                nodes[id] = nil
+            }
+            for model in store.models {
+                let node: SCNNode
+                if let existing = nodes[model.id] {
+                    node = existing
+                } else {
+                    node = SCNNode(geometry: SceneBuilding.geometry(for: model.source))
+                    node.name = model.id.uuidString
+                    node.categoryBitMask = 2
+                    bedRoot.addChildNode(node)
+                    nodes[model.id] = node
+                }
+                node.simdTransform = model.matrix
+                let bad = !PlateCheck.problems(model).isEmpty
+                let color = bad ? Palette.outOfBounds : (model.id == store.selectedID ? Palette.selected : Palette.model)
+                node.geometry?.firstMaterial = SceneBuilding.material(color)
+            }
+        }
+
+        // MARK: Mouse
+
+        private var dragID: UUID?
+        private var dragStart = SIMD2<Float>.zero
+        private var dragOrigin = SIMD2<Float>.zero
+        private var dragPlaneZ: Float = 0
+
+        /// Returns true when the click was on a model (so the camera shouldn't move).
+        func mouseDown(at point: CGPoint, in view: SCNView) -> Bool {
+            let hits = view.hitTest(point, options: [.categoryBitMask: 2, .searchMode: SCNHitTestSearchMode.closest.rawValue])
+            guard let hit = hits.first, let name = hit.node.name, let id = UUID(uuidString: name),
+                  let model = store.models.first(where: { $0.id == id }) else {
+                if store.layFlatMode { store.layFlatMode = false }
+                store.select(nil)
+                return false
+            }
+            if store.layFlatMode {
+                let n = bedRoot.simdConvertVector(hit.simdWorldNormal, from: nil)
+                store.layFlat(id: id, worldNormal: n)
+                return true
+            }
+            store.select(id)
+            let local = bedRoot.simdConvertPosition(hit.simdWorldCoordinates, from: nil)
+            dragID = id
+            dragPlaneZ = local.z
+            dragStart = SIMD2(local.x, local.y)
+            dragOrigin = model.position
+            return true
+        }
+
+        func mouseDragged(to point: CGPoint, in view: SCNView) {
+            guard let id = dragID, let p = bedPoint(at: point, in: view, z: dragPlaneZ) else { return }
+            var pos = dragOrigin + (p - dragStart)
+            // Snap to whole millimetres.
+            pos = SIMD2(pos.x.rounded(), pos.y.rounded())
+            store.move(id: id, to: pos)
+        }
+
+        func mouseUp() { dragID = nil }
+
+        /// Where the mouse ray meets the horizontal plane at height `z`, in bed coordinates.
+        private func bedPoint(at point: CGPoint, in view: SCNView, z: Float) -> SIMD2<Float>? {
+            let near = view.unprojectPoint(SCNVector3(point.x, point.y, 0))
+            let far = view.unprojectPoint(SCNVector3(point.x, point.y, 1))
+            let a = bedRoot.simdConvertPosition(SIMD3(Float(near.x), Float(near.y), Float(near.z)), from: nil)
+            let b = bedRoot.simdConvertPosition(SIMD3(Float(far.x), Float(far.y), Float(far.z)), from: nil)
+            let dz = b.z - a.z
+            guard abs(dz) > 1e-6 else { return nil }
+            let t = (z - a.z) / dz
+            guard t > 0 else { return nil }
+            let p = a + (b - a) * t
+            return SIMD2(p.x, p.y)
+        }
+    }
+}
+
+final class BedSCNView: SCNView {
+    weak var coordinator: BedView.Coordinator?
+    private var draggingModel = false
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if coordinator?.mouseDown(at: p, in: self) == true {
+            draggingModel = true
+        } else {
+            draggingModel = false
+            super.mouseDown(with: event)
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if draggingModel {
+            coordinator?.mouseDragged(to: convert(event.locationInWindow, from: nil), in: self)
+        } else {
+            super.mouseDragged(with: event)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if draggingModel {
+            coordinator?.mouseUp()
+            draggingModel = false
+        } else {
+            super.mouseUp(with: event)
+        }
+    }
+}

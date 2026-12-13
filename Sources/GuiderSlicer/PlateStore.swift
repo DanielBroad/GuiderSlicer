@@ -1,0 +1,183 @@
+import AppKit
+import GuiderCore
+import simd
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The app's state: the models on the bed, the print settings and the last slice.
+@MainActor
+final class PlateStore: ObservableObject {
+    @Published var models: [PlacedModel] = []
+    @Published var selectedID: UUID?
+    @Published var layFlatMode = false
+    @Published var settings: PrintSettings { didSet { saveSettings() } }
+    @Published var isSlicing = false
+    @Published var lastSlice: SliceSummary?
+    @Published var errorMessage: String?
+    /// Bumped when geometry changes so the 3D view rebuilds.
+    @Published private(set) var revision = 0
+
+    struct SliceSummary {
+        var file: URL
+        var seconds: Int
+        var grams: Double
+        var metres: Double
+        var layers: Int
+        var warnings: [String]
+    }
+
+    private static let settingsKey = "PrintSettings"
+    private static let lastFolderKey = "LastSaveFolder"
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: Self.settingsKey),
+           let s = try? JSONDecoder().decode(PrintSettings.self, from: data) {
+            settings = s
+        } else {
+            settings = PrintSettings()
+        }
+    }
+
+    private func saveSettings() {
+        if let data = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(data, forKey: Self.settingsKey)
+        }
+    }
+
+    var selectedIndex: Int? { models.firstIndex { $0.id == selectedID } }
+    var problems: [String] { PlateCheck.problems(models) }
+    var engineInstalled: Bool { Slicer.findEngine() != nil }
+
+    // MARK: Models
+
+    func showOpenPanel() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = MeshLoader.supportedExtensions.compactMap { UTType(filenameExtension: $0) }
+        panel.allowsMultipleSelection = true
+        panel.message = "Choose STL, OBJ or 3MF models to add to the bed"
+        if panel.runModal() == .OK { add(urls: panel.urls) }
+    }
+
+    func add(urls: [URL]) {
+        for url in urls {
+            do {
+                let mesh = try MeshLoader.load(url: url)
+                var model = PlacedModel(name: url.deletingPathExtension().lastPathComponent, mesh: mesh)
+                model.position = freeSpot(for: model)
+                models.append(model)
+                selectedID = model.id
+            } catch {
+                errorMessage = "\(url.lastPathComponent): \(error.localizedDescription)"
+            }
+        }
+        changed()
+    }
+
+    /// Centre for a single model; to the right of the others when there are several.
+    private func freeSpot(for model: PlacedModel) -> SIMD2<Float> {
+        guard !models.isEmpty else { return .zero }
+        let used = models.map(\.placedBounds).reduce(models[0].placedBounds) { $0.union($1) }
+        let width = model.placedBounds.size.x
+        return SIMD2(used.max.x + 5 + width / 2, 0)
+    }
+
+    func removeSelected() {
+        guard let i = selectedIndex else { return }
+        models.remove(at: i)
+        selectedID = models.last?.id
+        changed()
+    }
+
+    func removeAll() {
+        models.removeAll()
+        selectedID = nil
+        changed()
+    }
+
+    func select(_ id: UUID?) { selectedID = id }
+
+    func updateSelected(_ body: (inout PlacedModel) -> Void) {
+        guard let i = selectedIndex else { return }
+        body(&models[i])
+        changed()
+    }
+
+    func rotateSelected(axis: SIMD3<Float>, degrees: Float = 90) {
+        updateSelected { $0.rotate(degrees: degrees, axis: axis) }
+    }
+
+    func centerSelected() { updateSelected { $0.position = .zero } }
+
+    func resetSelected() {
+        updateSelected {
+            $0.rotation = simd_quatf(angle: 0, axis: SIMD3(0, 0, 1))
+            $0.scale = 1
+        }
+    }
+
+    func layFlat(id: UUID, worldNormal: SIMD3<Float>) {
+        selectedID = id
+        updateSelected { $0.layFlat(worldNormal: worldNormal) }
+        layFlatMode = false
+    }
+
+    func move(id: UUID, to position: SIMD2<Float>) {
+        guard let i = models.firstIndex(where: { $0.id == id }) else { return }
+        models[i].position = position
+        changed()
+    }
+
+    /// Fit the selected model to the largest size that stays on the bed.
+    func scaleSelectedToFit() {
+        updateSelected { m in
+            let size = m.source.transformed(by: simd_float4x4(m.rotation)).bounds.size
+            let fit = min((GuiderII.bedWidth - 4) / size.x, (GuiderII.bedDepth - 4) / size.y, (GuiderII.maxHeight - 1) / size.z)
+            m.scale = max(0.01, fit)
+            m.position = .zero
+        }
+    }
+
+    private func changed() {
+        lastSlice = nil
+        revision += 1
+    }
+
+    // MARK: Slicing
+
+    func sliceAndSave() {
+        guard !models.isEmpty else { return }
+        if let p = problems.first {
+            errorMessage = p
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "gx") ?? .data]
+        panel.nameFieldStringValue = (models.count == 1 ? models[0].name : "Plate") + ".gx"
+        panel.message = "Save the print file for the Guider II"
+        if let folder = UserDefaults.standard.string(forKey: Self.lastFolderKey) {
+            panel.directoryURL = URL(fileURLWithPath: folder)
+        } else {
+            let models = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/3d Models")
+            if FileManager.default.fileExists(atPath: models.path) { panel.directoryURL = models }
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        UserDefaults.standard.set(url.deletingLastPathComponent().path, forKey: Self.lastFolderKey)
+
+        let mesh = PlateCheck.mergedMesh(models)
+        let thumbnail = ThumbnailRenderer.bmp(for: mesh)
+        let settings = self.settings
+        isSlicing = true
+        Task {
+            defer { isSlicing = false }
+            do {
+                let out = try await Slicer.slice(mesh: mesh, settings: settings, thumbnailBMP: thumbnail)
+                try out.gx.write(to: url, options: .atomic)
+                lastSlice = SliceSummary(file: url, seconds: out.printSeconds,
+                                         grams: out.filamentGrams(density: settings.material.density),
+                                         metres: out.filamentMM / 1000, layers: out.layerCount, warnings: out.warnings)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}

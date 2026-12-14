@@ -95,7 +95,7 @@ public enum GuiderProfile {
             ("retract_length", fmt(t.retractLength)),
             ("retract_speed", fmt(GuiderII.retractSpeed)),
             ("deretract_speed", fmt(GuiderII.retractSpeed)),
-            ("retract_lift", fmt(t.zHop)),
+            ("retract_lift", "0"),
             ("retract_before_travel", "2"),
             ("retract_layer_change", "1"),
             ("wipe", "0"),
@@ -127,13 +127,14 @@ public enum GuiderProfile {
             ("top_solid_layers", "\(max(3, Int((0.6 / layer).rounded(.up))))"),
             ("bottom_solid_layers", "\(max(3, Int((0.6 / layer).rounded(.up))))"),
             ("fill_density", "\(infill)%"),
-            ("fill_pattern", infill >= 100 ? "rectilinear" : "gyroid"),
+            ("fill_pattern", infill >= 100 ? "rectilinear" : t.sparsePattern),
             ("top_fill_pattern", "monotonic"),
             ("bottom_fill_pattern", "monotonic"),
-            ("infill_every_layers", "1"),
+            ("infill_every_layers", "\(t.infillEveryLayers)"),
+            ("solid_infill_below_area", fmt(t.solidInfillBelowArea)),
             ("ensure_vertical_shell_thickness", "ensure_all"),
-            ("seam_position", "aligned"),
-            ("avoid_crossing_perimeters", "0"),
+            ("seam_position", t.seam),
+            ("avoid_crossing_perimeters", t.avoidCrossingWalls ? "1" : "0"),
             ("complete_objects", "0"),
 
             // Speeds, mm/s
@@ -178,9 +179,14 @@ public enum GuiderProfile {
     /// What changes with the material, beyond temperatures and fan.
     struct MaterialTuning {
         var retractLength = GuiderII.retractLength
-        var zHop = 0.0
         var travelSpeed = GuiderII.travelSpeed
         var flow = 1.0
+        var avoidCrossingWalls = false
+        var seam = "aligned"
+        var sparsePattern = "gyroid"
+        var infillEveryLayers = 1
+        /// PrusaSlicer fills regions smaller than this (mm²) solid.
+        var solidInfillBelowArea = 70.0
         var minSpeed = 10.0
         var firstLayerSpeed = 15.0
         var innerWallRatio = 0.75
@@ -190,16 +196,29 @@ public enum GuiderProfile {
 
         init(_ m: Material) {
             if m == .tpu {
-                // A FlashPrint 5 profile, "Flashforge-TPU 95A-1":
-                // 1.6 mm retraction with a 0.2 mm Z-hop, 98% flow, walls and
-                // solid infill at 70% of the base speed, first layer at 10 mm/s.
+                // FlashPrint 5's built-in Guider II profile, "TPU 95A-1.75",
+                // and its G-code for the same model: 1.6 mm retraction, inner
+                // walls at the base speed, outer walls and solid infill at 70%,
+                // first layer at 10 mm/s. Its profile says 109% flow, but its
+                // walls come out about 5% fuller than ours at 100%, so 103%.
+                // Travel stays over the part, the nozzle doesn't lift on
+                // each travel, and each wall starts at the nearest point
+                // (an aligned seam doubles the travel): TPU oozes, so all
+                // three cut strings and blobs.
+                // Narrow gaps between walls get sparse straight infill every
+                // second layer, as FlashPrint does, not solid infill: in thin
+                // walls that became hundreds of short zig-zags per layer.
                 retractLength = 1.6
-                zHop = 0.2
                 travelSpeed = 70
-                flow = 0.98
+                flow = 1.03
+                avoidCrossingWalls = true
+                seam = "nearest"
+                sparsePattern = "rectilinear"
+                infillEveryLayers = 2
+                solidInfillBelowArea = 0
                 minSpeed = 5
                 firstLayerSpeed = 10
-                innerWallRatio = 0.7
+                innerWallRatio = 1.0
                 outerWallRatio = 0.7
                 solidInfillRatio = 0.7
                 topSurfaceRatio = 0.7

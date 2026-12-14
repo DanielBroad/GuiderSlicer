@@ -275,8 +275,14 @@ final class ProfileTests: XCTestCase {
         XCTAssertEqual(s.printSpeed, 20)
         let ini = GuiderProfile.ini(for: s)
         XCTAssertEqual(value("retract_length", in: ini), "1.6")
-        XCTAssertEqual(value("retract_lift", in: ini), "0.2")
-        XCTAssertEqual(value("extrusion_multiplier", in: ini), "0.98")
+        XCTAssertEqual(value("retract_lift", in: ini), "0")
+        XCTAssertEqual(value("avoid_crossing_perimeters", in: ini), "1")
+        XCTAssertEqual(value("extrusion_multiplier", in: ini), "1.03")
+        XCTAssertEqual(value("perimeter_speed", in: ini), "20")
+        XCTAssertEqual(value("seam_position", in: ini), "nearest")
+        XCTAssertEqual(value("fill_pattern", in: ini), "rectilinear")
+        XCTAssertEqual(value("infill_every_layers", in: ini), "2")
+        XCTAssertEqual(value("solid_infill_below_area", in: ini), "0")
         XCTAssertEqual(value("infill_speed", in: ini), "20")
         XCTAssertEqual(value("external_perimeter_speed", in: ini), "14")
         XCTAssertEqual(value("first_layer_speed", in: ini), "10")
@@ -287,7 +293,12 @@ final class ProfileTests: XCTestCase {
         // Back to PLA restores its speed and the usual retraction.
         s.material = .pla
         XCTAssertEqual(s.printSpeed, 80)
-        XCTAssertEqual(value("retract_lift", in: GuiderProfile.ini(for: s)), "0")
+        let pla = GuiderProfile.ini(for: s)
+        XCTAssertEqual(value("avoid_crossing_perimeters", in: pla), "0")
+        XCTAssertEqual(value("extrusion_multiplier", in: pla), "1")
+        XCTAssertEqual(value("seam_position", in: pla), "aligned")
+        XCTAssertEqual(value("fill_pattern", in: pla), "gyroid")
+        XCTAssertEqual(value("solid_infill_below_area", in: pla), "70")
     }
 
     func testSkirtIsSeparateFromAdhesion() {

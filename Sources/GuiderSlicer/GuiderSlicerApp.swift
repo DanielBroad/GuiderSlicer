@@ -14,8 +14,9 @@ struct GuiderSlicerApp: App {
                 .onAppear { appDelegate.store = store }
         }
         .commands {
+            // File: only files in and out.
             CommandGroup(replacing: .newItem) {
-                Button("Add Model…") { store.showOpenPanel() }
+                Button("Add Models…") { store.showOpenPanel() }
                     .keyboardShortcut("o")
                 Menu("Open Recent") {
                     let titles = RecentFiles.titles(for: store.recentFiles)
@@ -29,58 +30,76 @@ struct GuiderSlicerApp: App {
                 }
                 // The menu bar can miss a reorder; rebuild the submenu whenever the list changes.
                 .id(store.recentFiles)
-                Button("Clear Bed") { store.removeAll() }
-                    .keyboardShortcut(.delete, modifiers: [.command, .shift])
-                    .disabled(store.models.isEmpty)
             }
             CommandGroup(replacing: .saveItem) {
-                Button("Slice and Save…") { store.sliceAndSave() }
-                    .keyboardShortcut("e")
+                Button("Save Print File…") { store.sliceAndSave() }
+                    .keyboardShortcut("s")
                     .disabled(store.models.isEmpty || store.isSlicing || store.sendProgress != nil)
             }
-            CommandGroup(replacing: .printItem) {
-                Button("Slice and Send to Printer…") { store.sliceAndSend() }
-                    .keyboardShortcut("p")
-                    .disabled(store.models.isEmpty || store.isSlicing || store.sendProgress != nil)
-                PrinterFilesCommand()
+            CommandGroup(replacing: .printItem) {}  // Print moves to the Printer menu
+
+            // Edit: Undo, Redo, Delete and Select All come from the system and act
+            // on models when the bed has focus, on text when a field has.
+            CommandGroup(after: .pasteboard) {
+                Divider()
+                Button("Duplicate") { store.duplicateSelected() }
+                    .keyboardShortcut("d")
+                    .disabled(!store.hasSelection || store.showPreview)
+                Button("Clear Bed…") { store.clearBed() }
+                    .keyboardShortcut(.delete, modifiers: [.command, .shift])
+                    .disabled(store.models.isEmpty || store.showPreview)
             }
+
             CommandGroup(before: .toolbar) {
                 Button(store.showPreview ? "Show Models" : "Show Layer Preview") { store.togglePreview() }
                     .keyboardShortcut("l")
                     .disabled(store.models.isEmpty || store.isSlicing || store.sendProgress != nil)
+                Divider()
                 Button("Reset View") { store.resetView() }
                     .keyboardShortcut("0")
+                Button("Top View") { store.showView(.top) }
+                    .keyboardShortcut("1")
+                Button("Front View") { store.showView(.front) }
+                    .keyboardShortcut("2")
+                Button("Side View") { store.showView(.side) }
+                    .keyboardShortcut("3")
                 Divider()
             }
+
+            // Model: the selected models. Arrange All, for the whole bed, sits apart at the bottom.
             CommandMenu("Model") {
-                Button("Arrange All") { store.arrange() }
-                    .keyboardShortcut("a", modifiers: [.command, .shift])
-                    .disabled(store.models.isEmpty)
-                Divider()
-                Button("Duplicate") { store.duplicateSelected() }
-                    .keyboardShortcut("d")
-                    .disabled(store.selectedIndex == nil)
-                Button("Remove") { store.removeSelected() }
-                    .keyboardShortcut(.delete, modifiers: [])
-                    .disabled(store.selectedIndex == nil)
+                let none = !store.hasSelection || store.showPreview
                 Button("Centre on Bed") { store.centerSelected() }
                     .keyboardShortcut("k")
-                    .disabled(store.selectedIndex == nil)
+                    .disabled(none)
                 Button("Lay Flat…") { store.layFlatMode = true }
                     .keyboardShortcut("f", modifiers: [.command, .option])
-                    .disabled(store.selectedIndex == nil)
-                Divider()
-                Button("Rotate 90° about X") { store.rotateSelected(axis: SIMD3(1, 0, 0)) }
-                    .keyboardShortcut("1")
-                    .disabled(store.selectedIndex == nil)
-                Button("Rotate 90° about Y") { store.rotateSelected(axis: SIMD3(0, 1, 0)) }
-                    .keyboardShortcut("2")
-                    .disabled(store.selectedIndex == nil)
-                Button("Rotate 90° about Z") { store.rotateSelected(axis: SIMD3(0, 0, 1)) }
-                    .keyboardShortcut("3")
-                    .disabled(store.selectedIndex == nil)
+                    .disabled(store.models.isEmpty || store.showPreview)
+                Menu("Rotate") {
+                    Button("90° about X") { store.rotateSelected(axis: SIMD3(1, 0, 0)) }
+                        .keyboardShortcut("1", modifiers: [.command, .option])
+                    Button("90° about Y") { store.rotateSelected(axis: SIMD3(0, 1, 0)) }
+                        .keyboardShortcut("2", modifiers: [.command, .option])
+                    Button("90° about Z") { store.rotateSelected(axis: SIMD3(0, 0, 1)) }
+                        .keyboardShortcut("3", modifiers: [.command, .option])
+                }
+                .disabled(none)
+                Button("Scale to Fit Bed") { store.scaleSelectedToFit() }
+                    .disabled(store.selectedID == nil || store.showPreview)
                 Button("Reset Rotation and Scale") { store.resetSelected() }
-                    .disabled(store.selectedIndex == nil)
+                    .disabled(none)
+                Divider()
+                Button("Arrange All") { store.arrange() }
+                    .keyboardShortcut("a", modifiers: [.command, .shift])
+                    .disabled(store.models.isEmpty || store.showPreview)
+            }
+
+            CommandMenu("Printer") {
+                PrinterCommands(store: store)
+            }
+
+            CommandGroup(replacing: .help) {
+                ControlsCommand()
             }
         }
 
@@ -88,6 +107,11 @@ struct GuiderSlicerApp: App {
             PrinterFilesView()
         }
         .defaultSize(width: 720, height: 520)
+
+        Window("Mouse and Keyboard Controls", id: ControlsCommand.windowID) {
+            ControlsView()
+        }
+        .windowResizability(.contentSize)
 
         Settings {
             PreferencesView()
@@ -216,13 +240,33 @@ private struct PrinterSection: View {
     }
 }
 
-/// Opens the Printer Files window (⇧⌘P).
-struct PrinterFilesCommand: View {
-    static let windowID = "printer-files"
+/// The Printer menu: print, the files on the printer, and its settings.
+struct PrinterCommands: View {
+    @ObservedObject var store: PlateStore
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Button("Printer Files…") { openWindow(id: Self.windowID) }
+        Button("Print…") { store.sliceAndSend() }
+            .keyboardShortcut("p")
+            .disabled(store.models.isEmpty || store.isSlicing || store.sendProgress != nil)
+        Button("Printer Files…") { openWindow(id: PrinterFilesCommand.windowID) }
             .keyboardShortcut("p", modifiers: [.command, .shift])
+        Divider()
+        SettingsLink { Text("Printer Settings…") }
+    }
+}
+
+enum PrinterFilesCommand {
+    static let windowID = "printer-files"
+}
+
+/// Help > Mouse and Keyboard Controls.
+struct ControlsCommand: View {
+    static let windowID = "controls"
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("Mouse and Keyboard Controls") { openWindow(id: Self.windowID) }
+            .keyboardShortcut("?", modifiers: [.command])
     }
 }

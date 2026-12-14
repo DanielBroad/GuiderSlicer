@@ -25,6 +25,11 @@ struct BedView: NSViewRepresentable {
 
     func updateNSView(_ view: BedSCNView, context: Context) {
         context.coordinator.update(view: view)
+        // Opening the preview gives the bed the keyboard, for ↑ and ↓.
+        if store.showPreview != context.coordinator.wasPreviewing {
+            context.coordinator.wasPreviewing = store.showPreview
+            if store.showPreview { DispatchQueue.main.async { view.window?.makeFirstResponder(view) } }
+        }
     }
 
     @MainActor
@@ -36,7 +41,8 @@ struct BedView: NSViewRepresentable {
         let cameraNode = SCNNode()
         private var nodes: [UUID: SCNNode] = [:]
         private var lastRevision = -1
-        private var lastSelection: UUID?
+        private var lastSelection: Set<UUID> = []
+        var wasPreviewing = false
 
         init(store: PlateStore) {
             self.store = store
@@ -63,7 +69,7 @@ struct BedView: NSViewRepresentable {
         private var yaw = home.yaw
         private var pitch = home.pitch
         private var distance = home.distance
-        private var lastViewReset = 0
+        private var lastCameraRequest = 0
 
         private func placeCamera() {
             let y = yaw * .pi / 180, p = pitch * .pi / 180
@@ -72,8 +78,14 @@ struct BedView: NSViewRepresentable {
             cameraNode.simdLook(at: target, up: SIMD3(0, 1, 0), localFront: SIMD3(0, 0, -1))
         }
 
-        func resetCamera() {
+        func show(_ view: PlateStore.CameraView) {
             (target, yaw, pitch, distance) = Self.home
+            switch view {
+            case .home: break
+            case .top: (target, pitch, distance) = (SIMD3(0, 0, 0), 89, 560)
+            case .front: (pitch, distance) = (6, 560)
+            case .side: (yaw, pitch, distance) = (90, 6, 560)
+            }
             placeCamera()
         }
 
@@ -149,14 +161,14 @@ struct BedView: NSViewRepresentable {
         }
 
         func update(view: SCNView) {
-            if store.viewResetCount != lastViewReset {
-                lastViewReset = store.viewResetCount
-                resetCamera()
+            if store.cameraRequest.count != lastCameraRequest {
+                lastCameraRequest = store.cameraRequest.count
+                show(store.cameraRequest.view)
             }
             updatePreview()
-            guard store.revision != lastRevision || store.selectedID != lastSelection else { return }
+            guard store.revision != lastRevision || store.selection != lastSelection else { return }
             lastRevision = store.revision
-            lastSelection = store.selectedID
+            lastSelection = store.selection
             let live = Set(store.models.map(\.id))
             for (id, node) in nodes where !live.contains(id) {
                 node.removeFromParentNode()
@@ -176,26 +188,31 @@ struct BedView: NSViewRepresentable {
                 }
                 node.simdTransform = model.matrix
                 let bad = !PlateCheck.problems(model).isEmpty
-                let color = bad ? Palette.outOfBounds : (model.id == store.selectedID ? Palette.selected : Palette.model)
+                let color = bad ? Palette.outOfBounds : (store.selection.contains(model.id) ? Palette.selected : Palette.model)
                 node.geometry?.firstMaterial = SceneBuilding.material(color)
             }
         }
 
         // MARK: Mouse
 
-        private var dragID: UUID?
+        /// The models being dragged and where each started.
+        private var dragOrigins: [UUID: SIMD2<Float>] = [:]
+        private var dragMoved = false
+        /// A plain click on a model already in a bigger selection: if it turns out
+        /// not to be a drag, select just that model, as the Finder does.
+        private var narrowTo: UUID?
         private var dragStart = SIMD2<Float>.zero
-        private var dragOrigin = SIMD2<Float>.zero
         private var dragPlaneZ: Float = 0
 
         /// Returns true when the click was on a model (so the camera shouldn't move).
-        func mouseDown(at point: CGPoint, in view: SCNView) -> Bool {
+        /// `extend` (Shift or ⌘) adds the model to the selection or takes it out.
+        func mouseDown(at point: CGPoint, in view: SCNView, extend: Bool) -> Bool {
             if store.showPreview { return false }
             let hits = view.hitTest(point, options: [.categoryBitMask: 2, .searchMode: SCNHitTestSearchMode.closest.rawValue])
             guard let hit = hits.first, let name = hit.node.name, let id = UUID(uuidString: name),
-                  let model = store.models.first(where: { $0.id == id }) else {
+                  store.model(id) != nil else {
                 if store.layFlatMode { store.layFlatMode = false }
-                store.select(nil)
+                if !extend { store.select(nil) }
                 return false
             }
             if store.layFlatMode {
@@ -203,24 +220,40 @@ struct BedView: NSViewRepresentable {
                 store.layFlat(id: id, worldNormal: n)
                 return true
             }
-            store.select(id)
+            if extend {
+                store.toggleSelection(id)
+                guard store.selection.contains(id) else { return true }  // just taken out: no drag
+            } else if !store.selection.contains(id) {
+                store.select(id)
+            }
+            narrowTo = (!extend && store.selection.count > 1) ? id : nil
+            // Drag everything selected, keeping their spacing.
             let local = bedRoot.simdConvertPosition(hit.simdWorldCoordinates, from: nil)
-            dragID = id
             dragPlaneZ = local.z
             dragStart = SIMD2(local.x, local.y)
-            dragOrigin = model.position
+            dragOrigins = Dictionary(uniqueKeysWithValues: store.models.filter { store.selection.contains($0.id) }.map { ($0.id, $0.position) })
+            dragMoved = false
             return true
         }
 
         func mouseDragged(to point: CGPoint, in view: SCNView) {
-            guard let id = dragID, let p = bedPoint(at: point, in: view, z: dragPlaneZ) else { return }
-            var pos = dragOrigin + (p - dragStart)
-            // Snap to whole millimetres.
-            pos = SIMD2(pos.x.rounded(), pos.y.rounded())
-            store.move(id: id, to: pos)
+            guard !dragOrigins.isEmpty, let p = bedPoint(at: point, in: view, z: dragPlaneZ) else { return }
+            // Snap the move to whole millimetres.
+            let d = p - dragStart
+            let delta = SIMD2(d.x.rounded(), d.y.rounded())
+            guard dragMoved || delta != .zero else { return }
+            if !dragMoved {
+                store.beginMove()
+                dragMoved = true
+            }
+            store.setPositions(dragOrigins.mapValues { $0 + delta })
         }
 
-        func mouseUp() { dragID = nil }
+        func mouseUp() {
+            if !dragMoved, let id = narrowTo { store.select(id) }
+            narrowTo = nil
+            dragOrigins = [:]
+        }
 
         /// Where the mouse ray meets the horizontal plane at height `z`, in bed coordinates.
         private func bedPoint(at point: CGPoint, in view: SCNView, z: Float) -> SIMD2<Float>? {
@@ -245,12 +278,18 @@ final class BedSCNView: SCNView {
     private var drag = Drag.none
     private var last = CGPoint.zero
 
+    // The bed takes keyboard focus when clicked, so ⌫, Esc, ⌘A and Edit > Delete
+    // act on models here and on text in the side panel's fields.
+    override var acceptsFirstResponder: Bool { true }
+
     override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
         let p = convert(event.locationInWindow, from: nil)
         last = p
+        let extend = !event.modifierFlags.intersection([.shift, .command]).isEmpty
         if event.modifierFlags.contains(.option) {
             drag = .rotate  // for trackpads without a right button
-        } else if coordinator?.mouseDown(at: p, in: self) == true {
+        } else if coordinator?.mouseDown(at: p, in: self, extend: extend) == true {
             drag = .model
         } else {
             drag = .pan
@@ -289,5 +328,38 @@ final class BedSCNView: SCNView {
 
     override func magnify(with event: NSEvent) {
         coordinator?.zoom(by: 1 + event.magnification)
+    }
+
+    // MARK: Keyboard and Edit menu
+
+    override func keyDown(with event: NSEvent) {
+        guard let store = coordinator?.store else { return super.keyDown(with: event) }
+        switch event.keyCode {
+        case 51, 117:  // Delete (⌫) and Forward Delete
+            store.deleteSelected()
+        case 125 where store.showPreview:  // ↓ and ↑ step through the layers
+            store.stepLayer(-1)
+        case 126 where store.showPreview:
+            store.stepLayer(1)
+        case 53:  // Esc: leave Lay Flat, or clear the selection
+            if store.layFlatMode { store.layFlatMode = false } else { store.select(nil) }
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
+    @objc func delete(_ sender: Any?) { coordinator?.store.deleteSelected() }
+
+    override func selectAll(_ sender: Any?) { coordinator?.store.selectAll() }
+}
+
+extension BedSCNView: NSMenuItemValidation {
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard let store = coordinator?.store else { return false }
+        switch item.action {
+        case #selector(delete(_:)): return store.hasSelection && !store.showPreview
+        case #selector(selectAll(_:)): return !store.models.isEmpty && !store.showPreview
+        default: return true
+        }
     }
 }

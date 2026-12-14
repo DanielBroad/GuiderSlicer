@@ -180,7 +180,8 @@ public enum FlashForgePrinter {
         let found = await Task.detached { discoverBlocking(seconds: seconds) }.value
         if !found.isEmpty { return found }
         var scanned = [DiscoveredPrinter]()
-        for host in await Task.detached { scanLocalSubnets() }.value {
+        let hosts = await Task.detached { scanLocalSubnets() }.value
+        for host in hosts {
             let name = (try? await info(host: host))?.name ?? "FlashForge printer"
             scanned.append(DiscoveredPrinter(name: name, host: host))
         }

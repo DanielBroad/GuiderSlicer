@@ -212,6 +212,12 @@ struct PrinterFilesView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            if let s = model.status, !s.isReady {
+                Text("Printer busy: \(s.summary)")
+                    .font(.caption).foregroundStyle(.orange).lineLimit(1)
+            } else if model.selection == nil, !model.files.isEmpty {
+                Text("Select a file to print it").font(.caption).foregroundStyle(.secondary)
+            }
             Button("Print") { model.printSelected() }
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.selection == nil || model.status?.isReady != true)

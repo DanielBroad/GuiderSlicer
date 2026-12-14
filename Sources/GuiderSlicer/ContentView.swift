@@ -1,3 +1,4 @@
+import AppKit
 import GuiderCore
 import simd
 import SwiftUI
@@ -6,6 +7,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @ObservedObject var store: PlateStore
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.undoManager) private var undoManager
     @State private var dropTargeted = false
 
     var body: some View {
@@ -40,6 +42,9 @@ struct ContentView: View {
                 .frame(minWidth: 280, idealWidth: 300, maxWidth: 360)
         }
         .toolbar { toolbar }
+        .background(ToolbarLabels())
+        .onAppear { store.undoManager = undoManager }
+        .onChange(of: undoManager) { _, manager in store.undoManager = manager }
         .alert("GuiderSlicer", isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })) {
             Button("OK") { store.errorMessage = nil }
         } message: {
@@ -58,35 +63,36 @@ struct ContentView: View {
         .allowsHitTesting(false)
     }
 
+    /// Three groups, left to right: the bed, the selected models, the output.
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .navigation) {
-            Button { store.showOpenPanel() } label: { Label("Add Model", systemImage: "plus") }
+            Button { store.showOpenPanel() } label: { Label("Add", systemImage: "plus") }
                 .help("Add models to the bed (⌘O)")
             Button { store.arrange() } label: { Label("Arrange", systemImage: "square.grid.3x3.square") }
                 .help("Lay out all the models on the bed, 5 mm apart (⇧⌘A)")
                 .disabled(store.models.isEmpty)
         }
         ToolbarItemGroup {
-            let none = store.selectedIndex == nil
+            let none = !store.hasSelection || store.showPreview
+            Button { store.duplicateSelected() } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
+                .help("Add a copy of each selected model beside it (⌘D)").disabled(none)
+            Button { store.deleteSelected() } label: { Label("Delete", systemImage: "trash") }
+                .help("Take the selected models off the bed (⌫)").disabled(none)
             Button { store.centerSelected() } label: { Label("Centre", systemImage: "scope") }
-                .help("Move the selected model to the centre of the bed").disabled(none)
+                .help("Move the selection to the middle of the bed (⌘K)").disabled(none)
             Button { store.layFlatMode.toggle() } label: {
                 Label("Lay Flat", systemImage: store.layFlatMode ? "square.stack.3d.down.forward.fill" : "square.stack.3d.down.forward")
             }
-            .help("Click a face of the model to put it on the bed").disabled(none)
+            .help("Click a face of a model to put it on the bed (⌥⌘F)").disabled(store.models.isEmpty || store.showPreview)
             Menu {
-                Button("Rotate 90° about X") { store.rotateSelected(axis: SIMD3(1, 0, 0)) }
-                Button("Rotate 90° about Y") { store.rotateSelected(axis: SIMD3(0, 1, 0)) }
-                Button("Rotate 90° about Z") { store.rotateSelected(axis: SIMD3(0, 0, 1)) }
+                Button("90° about X") { store.rotateSelected(axis: SIMD3(1, 0, 0)) }
+                Button("90° about Y") { store.rotateSelected(axis: SIMD3(0, 1, 0)) }
+                Button("90° about Z") { store.rotateSelected(axis: SIMD3(0, 0, 1)) }
                 Divider()
                 Button("Reset Rotation and Scale") { store.resetSelected() }
             } label: { Label("Rotate", systemImage: "rotate.3d") }
-                .help("Rotate the selected model").disabled(none)
-            Button { store.duplicateSelected() } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
-                .help("Add a copy of the selected model beside it (⌘D)").disabled(none)
-            Button { store.removeSelected() } label: { Label("Remove", systemImage: "trash") }
-                .help("Remove the selected model (⌫)").disabled(none)
+                .help("Turn the selected models").disabled(none)
         }
         ToolbarItemGroup(placement: .primaryAction) {
             let busy = store.models.isEmpty || store.isSlicing || store.sendProgress != nil
@@ -97,15 +103,15 @@ struct ContentView: View {
                 Label("Preview", systemImage: store.showPreview ? "square.3.layers.3d.top.filled" : "square.3.layers.3d")
             }
             .help(store.showPreview ? "Back to the models (⌘L)" : "Slice and show the print layer by layer (⌘L)")
-            .disabled(store.models.isEmpty || store.isSlicing || store.sendProgress != nil)
+            .disabled(busy)
             Button { store.sliceAndSave() } label: { Label("Save", systemImage: "square.and.arrow.down") }
-                .help("Slice and save a .gx file for the Guider II (⌘E)")
+                .help("Slice and save a .gx print file, for a USB stick (⌘S)")
                 .disabled(busy)
-            Button { openWindow(id: PrinterFilesCommand.windowID) } label: { Label("Printer Files", systemImage: "tray.full") }
-                .help("See and print the files stored on the printer (⇧⌘P)")
             Button { store.sliceAndSend() } label: { Label("Print", systemImage: "printer") }
                 .help("Slice and send to the Guider II over Wi-Fi (⌘P)")
                 .disabled(busy)
+            Button { openWindow(id: PrinterFilesCommand.windowID) } label: { Label("Printer Files", systemImage: "tray.full") }
+                .help("See and print the files stored on the printer (⇧⌘P)")
         }
     }
 
@@ -125,10 +131,12 @@ struct StatusBar: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            if let i = store.selectedIndex {
-                let s = store.models[i].placedBounds.size
-                Text(store.models[i].name).fontWeight(.medium).lineLimit(1)
+            if let id = store.selectedID, let model = store.model(id) {
+                let s = model.placedBounds.size
+                Text(model.name).fontWeight(.medium).lineLimit(1)
                 Text(String(format: "%.1f × %.1f × %.1f mm", s.x, s.y, s.z)).monospacedDigit()
+            } else if store.selection.count > 1 {
+                Text("\(store.selection.count) of \(store.models.count) models selected")
             } else {
                 Text(store.models.isEmpty ? "No models" : "\(store.models.count) model\(store.models.count == 1 ? "" : "s")")
             }
@@ -199,12 +207,10 @@ private struct PreviewControls: View {
             Spacer()
             HStack(spacing: 10) {
                 Button { store.stepLayer(-1) } label: { Image(systemName: "chevron.down") }
-                    .keyboardShortcut(.downArrow, modifiers: [])
                     .help("Down a layer (↓)")
                 Slider(value: Binding(get: { Double(layer) }, set: { store.previewLayer = Int($0.rounded()) }),
                        in: 0...Double(max(count - 1, 1)))
                 Button { store.stepLayer(1) } label: { Image(systemName: "chevron.up") }
-                    .keyboardShortcut(.upArrow, modifiers: [])
                     .help("Up a layer (↑)")
                 Text("Layer \(layer + 1) of \(count) · \(String(format: "%.2f", toolpath.layers[layer].z)) mm")
                     .monospacedDigit()
@@ -216,5 +222,26 @@ private struct PreviewControls: View {
         }
         .padding(12)
         .disabled(count == 0)
+    }
+}
+
+/// Shows the window's toolbar with a label under each icon. Right-clicking the
+/// toolbar can still switch to icons only.
+private struct ToolbarLabels: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { Probe() }
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    private final class Probe: NSView {
+        private var done = false
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard !done, let window else { return }
+            // The toolbar is attached just after the window appears.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let toolbar = window.toolbar else { return }
+                toolbar.displayMode = .iconAndLabel
+                self.done = true
+            }
+        }
     }
 }

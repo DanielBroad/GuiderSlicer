@@ -8,7 +8,12 @@ import UniformTypeIdentifiers
 @MainActor
 final class PlateStore: ObservableObject {
     @Published var models: [PlacedModel] = []
-    @Published var selectedID: UUID?
+    /// The selected models. Shift- or ⌘-click adds and removes; ⌘A selects all.
+    @Published var selection: Set<UUID> = []
+    /// The selected model when exactly one is selected.
+    var selectedID: UUID? { selection.count == 1 ? selection.first : nil }
+    /// Set from the window, so changes to the bed can be undone.
+    weak var undoManager: UndoManager?
     @Published var layFlatMode = false
     @Published var settings: PrintSettings {
         didSet {
@@ -75,10 +80,15 @@ final class PlateStore: ObservableObject {
         }
     }
 
-    /// Bumped to put the 3D view's camera back where it started.
-    @Published private(set) var viewResetCount = 0
+    /// Where the camera can be sent from the View menu.
+    enum CameraView { case home, top, front, side }
 
-    func resetView() { viewResetCount += 1 }
+    /// The latest camera request; `count` changes with each, so asking twice works.
+    @Published private(set) var cameraRequest = (view: CameraView.home, count: 0)
+
+    func showView(_ view: CameraView) { cameraRequest = (view, cameraRequest.count + 1) }
+
+    func resetView() { showView(.home) }
 
     struct SliceSummary {
         /// "Saved Part.gx", "Printing Part.gx", …
@@ -108,9 +118,11 @@ final class PlateStore: ObservableObject {
         }
     }
 
-    var selectedIndex: Int? { models.firstIndex { $0.id == selectedID } }
+    var hasSelection: Bool { !selection.isEmpty }
     var problems: [String] { PlateCheck.problems(models) }
     var engineInstalled: Bool { Slicer.findEngine() != nil }
+
+    func model(_ id: UUID) -> PlacedModel? { models.first { $0.id == id } }
 
     // MARK: Models
 
@@ -123,13 +135,15 @@ final class PlateStore: ObservableObject {
     }
 
     func add(urls: [URL]) {
+        recordUndo(urls.count == 1 ? "Add Model" : "Add Models")
+        var added = Set<UUID>()
         for url in urls {
             do {
                 let mesh = try MeshLoader.load(url: url)
                 var model = PlacedModel(name: url.deletingPathExtension().lastPathComponent, mesh: mesh)
                 model.position = freeSpot(for: model)
                 models.append(model)
-                selectedID = model.id
+                added.insert(model.id)
                 recent.add(url)
                 NSDocumentController.shared.noteNewRecentDocumentURL(url)
             } catch {
@@ -137,6 +151,7 @@ final class PlateStore: ObservableObject {
             }
         }
         recentFiles = recent.urls
+        if !added.isEmpty { selection = added }
         changed()
     }
 
@@ -172,23 +187,84 @@ final class PlateStore: ObservableObject {
         return SIMD2(used.max.x + 5 + model.placedBounds.size.x / 2, 0)
     }
 
-    /// Adds a copy of the selected model beside it and selects the copy.
-    func duplicateSelected() {
-        guard let i = selectedIndex else { return }
-        var copy = models[i].duplicated()
-        guard let spot = PlateCheck.freeSpot(for: copy, near: models[i].position, among: models) else {
-            errorMessage = "There's no room left on the bed for another \(models[i].name)."
-            return
+    // MARK: Undo
+
+    private struct Snapshot {
+        var models: [PlacedModel]
+        var selection: Set<UUID>
+    }
+
+    /// Call before changing the bed: Undo puts it back as it is now.
+    func recordUndo(_ action: String) {
+        guard let undoManager else { return }
+        let before = Snapshot(models: models, selection: selection)
+        undoManager.registerUndo(withTarget: self) { store in
+            MainActor.assumeIsolated { store.restore(before, action: action) }
         }
-        copy.position = spot
-        models.append(copy)
-        selectedID = copy.id
+        undoManager.setActionName(action)
+    }
+
+    private func restore(_ snapshot: Snapshot, action: String) {
+        recordUndo(action)  // while undoing, this registers the redo
+        models = snapshot.models
+        selection = snapshot.selection.filter { id in models.contains { $0.id == id } }
+        layFlatMode = false
+        changed()
+    }
+
+    // MARK: Selection
+
+    func select(_ id: UUID?) { selection = id.map { [$0] } ?? [] }
+
+    /// Shift- or ⌘-click: adds the model to the selection, or takes it out.
+    func toggleSelection(_ id: UUID) {
+        if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
+    }
+
+    func selectAll() { selection = Set(models.map(\.id)) }
+
+    // MARK: Editing
+
+    /// Applies `body` to each selected model, as one undoable action.
+    func updateSelected(_ action: String, _ body: (inout PlacedModel) -> Void) {
+        guard hasSelection else { return }
+        recordUndo(action)
+        for i in models.indices where selection.contains(models[i].id) { body(&models[i]) }
+        changed()
+    }
+
+    /// Changes one model, from the side panel's fields. Does nothing if it has gone.
+    func update(_ id: UUID, _ action: String, _ body: (inout PlacedModel) -> Void) {
+        guard let i = models.firstIndex(where: { $0.id == id }) else { return }
+        recordUndo(action)
+        body(&models[i])
+        changed()
+    }
+
+    /// Adds a copy of each selected model beside it and selects the copies.
+    func duplicateSelected() {
+        let originals = models.filter { selection.contains($0.id) }
+        guard !originals.isEmpty else { return }
+        recordUndo("Duplicate")
+        var copies = Set<UUID>()
+        for original in originals {
+            var copy = original.duplicated()
+            guard let spot = PlateCheck.freeSpot(for: copy, near: original.position, among: models) else {
+                errorMessage = "There's no room left on the bed for another \(original.name)."
+                break
+            }
+            copy.position = spot
+            models.append(copy)
+            copies.insert(copy.id)
+        }
+        if !copies.isEmpty { selection = copies }
         changed()
     }
 
     /// Lays out every model on the bed, centred, 5 mm apart.
     func arrange() {
         guard !models.isEmpty else { return }
+        recordUndo("Arrange All")
         let result = PlateCheck.arrange(models)
         models = result.models
         changed()
@@ -199,55 +275,70 @@ final class PlateStore: ObservableObject {
         }
     }
 
-    func removeSelected() {
-        guard let i = selectedIndex else { return }
-        models.remove(at: i)
-        selectedID = models.last?.id
+    func deleteSelected() {
+        guard hasSelection else { return }
+        recordUndo(selection.count == 1 ? "Delete Model" : "Delete Models")
+        models.removeAll { selection.contains($0.id) }
+        selection = []
         changed()
     }
 
-    func removeAll() {
+    /// Removes every model, after asking.
+    func clearBed() {
+        guard !models.isEmpty else { return }
+        let alert = NSAlert()
+        alert.messageText = models.count == 1 ? "Remove the model from the bed?" : "Remove all \(models.count) models from the bed?"
+        alert.informativeText = "You can undo this with Edit > Undo."
+        alert.addButton(withTitle: "Clear Bed").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        recordUndo("Clear Bed")
         models.removeAll()
-        selectedID = nil
-        changed()
-    }
-
-    func select(_ id: UUID?) { selectedID = id }
-
-    func updateSelected(_ body: (inout PlacedModel) -> Void) {
-        guard let i = selectedIndex else { return }
-        body(&models[i])
+        selection = []
         changed()
     }
 
     func rotateSelected(axis: SIMD3<Float>, degrees: Float = 90) {
-        updateSelected { $0.rotate(degrees: degrees, axis: axis) }
+        updateSelected("Rotate") { $0.rotate(degrees: degrees, axis: axis) }
     }
 
-    func centerSelected() { updateSelected { $0.position = .zero } }
+    /// Moves the selection to the middle of the bed: one model, or a group kept together.
+    func centerSelected() {
+        let chosen = models.filter { selection.contains($0.id) }
+        guard let first = chosen.first else { return }
+        let b = chosen.dropFirst().reduce(first.placedBounds) { $0.union($1.placedBounds) }
+        let shift = -SIMD2(b.center.x, b.center.y)
+        updateSelected("Centre on Bed") { $0.position = SIMD2(($0.position.x + shift.x).rounded(), ($0.position.y + shift.y).rounded()) }
+    }
 
     func resetSelected() {
-        updateSelected {
+        updateSelected("Reset Rotation and Scale") {
             $0.rotation = simd_quatf(angle: 0, axis: SIMD3(0, 0, 1))
             $0.scale = 1
         }
     }
 
     func layFlat(id: UUID, worldNormal: SIMD3<Float>) {
-        selectedID = id
-        updateSelected { $0.layFlat(worldNormal: worldNormal) }
+        select(id)
+        updateSelected("Lay Flat") { $0.layFlat(worldNormal: worldNormal) }
         layFlatMode = false
     }
 
-    func move(id: UUID, to position: SIMD2<Float>) {
-        guard let i = models.firstIndex(where: { $0.id == id }) else { return }
-        models[i].position = position
+    /// Starts a drag of the selected models: one undo step for the whole drag.
+    func beginMove() { recordUndo("Move") }
+
+    /// Puts models where a drag has taken them.
+    func setPositions(_ positions: [UUID: SIMD2<Float>]) {
+        for i in models.indices {
+            if let p = positions[models[i].id] { models[i].position = p }
+        }
         changed()
     }
 
-    /// Fit the selected model to the largest size that stays on the bed.
+    /// Fits the selected model to the largest size that stays on the bed, centred.
     func scaleSelectedToFit() {
-        updateSelected { m in
+        guard let id = selectedID else { return }
+        update(id, "Scale to Fit Bed") { m in
             let size = m.source.transformed(by: simd_float4x4(m.rotation)).bounds.size
             let fit = min((GuiderII.bedWidth - 4) / size.x, (GuiderII.bedDepth - 4) / size.y, (GuiderII.maxHeight - 1) / size.z)
             m.scale = max(0.01, fit)

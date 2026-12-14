@@ -45,28 +45,45 @@ swift scripts/make-icon.swift     # redraw Resources/AppIcon.icns
 
 ## Using it
 
-- **Add models:** ⌘O, or drop STL, OBJ or 3MF files on the window.
+Help → Mouse and Keyboard Controls lists every control and shortcut.
+
+The menus: **File** for files in and out (Add Models, Open Recent, Save Print
+File), **Edit** for Undo and changes to the selection, **View** for the camera
+and layer preview, **Model** for the selected models (with Arrange All, for the
+whole bed, at the bottom), and **Printer** for the Guider II.
+
+- **Add models:** ⌘O, or drop STL, OBJ or 3MF files on the window. Added files go
+  in the free space nearest the centre. File → Open Recent lists the last 10,
+  newest first; they also show in the Dock menu.
 - **View (as FlashPrint):** drag empty space to pan, right-drag to rotate (or
-  ⌥-drag on a trackpad), and scroll or pinch to zoom. Reset View is ⌘0.
-- **Open Recent:** File → Open Recent lists the last 10 model files added,
-  newest first, to put one on the bed again. They also show in the Dock menu.
-- **Arrange (⇧⌘A):** lays out every model on the bed, 5 mm apart and centred,
-  largest first, turning a model 90° if that's the only way it fits.
+  ⌥-drag on a trackpad), and scroll or pinch to zoom. ⌘0 resets the view; ⌘1,
+  ⌘2 and ⌘3 look from the top, front and side.
+- **Select:** click a model; Shift- or ⌘-click adds or removes one; ⌘A selects
+  all; Esc or a click on empty space selects nothing. Dragging a selected model
+  moves the whole selection.
+- **Undo:** ⌘Z and ⇧⌘Z undo and redo every change to the bed: adding, deleting,
+  moving, rotating, scaling, Lay Flat, Arrange and Clear Bed (⇧⌘⌫, which asks).
+- **Edit:** Duplicate (⌘D) puts a copy of each selected model in the nearest free
+  space; ⌫ deletes the selection when the bed has focus (in a side panel field it
+  edits the text).
+- **Model menu:** Centre on Bed (⌘K), Lay Flat (⌥⌘F, then click the face to put
+  down), Rotate 90° about X, Y or Z (⌥⌘1, ⌥⌘2, ⌥⌘3), Scale to Fit Bed, Reset
+  Rotation and Scale, and Arrange All (⇧⌘A): every model 5 mm apart and centred,
+  largest first, turned 90° if that's the only way it fits.
 - **Print time:** the status bar shows the estimated time, filament length and
   weight, from a background PrusaSlicer run a second after each change.
-- **Move:** drag a model. **Duplicate** (⌘D) puts a copy in the nearest free space on the bed; added files go in the free space nearest the centre.
-- **Lay flat:** choose Lay Flat (⌥⌘F), then click the face that should sit on the bed.
-- **Rotate:** turn 90° about X, Y or Z (⌘1, ⌘2, ⌘3); Centre on Bed is ⌘K. Scale from the side panel.
 - **Materials:** PLA, PETG, ABS and TPU. Choosing one sets its temperatures and
   speed. TPU follows Daniel's FlashPrint 5 profile (Flashforge TPU 95A): 230 °C
   nozzle, 50 °C bed, 20 mm/s with walls at 70%, 10 mm/s first layer, 1.6 mm
   retraction with a 0.2 mm Z-hop, 98% flow, fan on.
-- **Bed adhesion:** None, Brim or Raft; the skirt is a separate switch.
-- **Print:** ⌘P slices, asks whether to start printing, and sends the file over
-  Wi-Fi. The printer is found automatically the first time; its address is in
-  Settings (⌘,), with Find and Test buttons.
-- **Slice and Save:** ⌘E writes the `.gx`, for a USB stick.
-- **Printer Files (⇧⌘P):** the files stored on the printer, with their
+- **Side panel:** Model (the selection), Print (material, quality, infill,
+  walls), Support and adhesion (supports; bed adhesion None, Brim or Raft; the
+  skirt is a separate switch), Temperature and speed, Calibration (Z offset).
+- **Save Print File (⌘S):** writes the `.gx`, for a USB stick.
+- **Printer → Print (⌘P):** slices, asks whether to start printing, and sends the
+  file over Wi-Fi. The printer is found automatically the first time; its address
+  is in Printer → Printer Settings, with Find and Test buttons.
+- **Printer → Printer Files (⇧⌘P):** the files stored on the printer, with their
   thumbnails and the printer's status. Select one and press Print (or
   double-click it) to print it; Upload copies `.gx` files from the Mac without
   printing. Deleting has to be done on the printer's screen: the firmware

@@ -45,6 +45,18 @@ final class EndToEndTests: XCTestCase {
         XCTAssertTrue(body[0].hasPrefix("M118 X"))
         XCTAssertEqual(body.suffix(7), ["M104 S0 T0", "M140 S0 T0", "G162 Z F1800", "G28 X Y", "M132 X Y A B", "M652", "G91", "M18"].suffix(7))
 
+        // The preview's toolpath: one layer per layer change, walls and fill in place.
+        XCTAssertEqual(out.toolpath.layers.count, out.layerCount)
+        let kinds = Set(out.toolpath.layers.flatMap { $0.segments.map(\.kind) })
+        XCTAssertTrue(kinds.isSuperset(of: [.outerWall, .innerWall, .infill, .topSurface, .skirt]), "\(kinds)")
+        let walls = out.toolpath.layers[5].segments.filter { $0.kind == .outerWall }
+        XCTAssertFalse(walls.isEmpty)
+        for s in walls {
+            XCTAssertEqual(s.to.x, 30, accuracy: 10.5)
+            XCTAssertEqual(s.to.y, -40, accuracy: 10.5)
+        }
+        XCTAssertEqual(out.toolpath.layers.last!.z, 20, accuracy: 0.2)
+
         // Only commands the Guider II firmware knows.
         let allowed = FlashForgeGcode.passThrough
         let used = Set(body.map { String($0.split(separator: " ")[0]) })

@@ -55,11 +55,14 @@ swift scripts/make-icon.swift     # redraw Resources/AppIcon.icns
   Wi-Fi. The printer is found automatically the first time; its address is in
   Settings (⌘,), with Find and Test buttons.
 - **Slice and Save:** ⌘E writes the `.gx`, for a USB stick.
+- **Layer preview:** ⌘L slices and shows the toolpath, coloured by feature
+  (walls, infill, top surface, support, skirt). Drag the slider or press ↑ and ↓
+  to step through the layers; Edit Models (or ⌘L) goes back. Save and Print
+  show the preview too.
 
 Models turn red when they overhang the bed or are too tall.
 
 ## Not yet
 
-- A layer-by-layer preview of the sliced file.
 - The `.gx` material code for PETG. It is unknown, so PETG prints are labelled
   PLA on the printer's screen.

@@ -302,3 +302,49 @@ final class ProfileTests: XCTestCase {
         XCTAssertEqual(s.bedTemp, 70)
     }
 }
+
+final class ToolpathTests: XCTestCase {
+    func testParsesLayersTypesAndExtrusion() {
+        let gcode = """
+        M82
+        G1 Z5 F420
+        G1 X0 Y0 E1
+        ;LAYER_CHANGE
+        ;Z:0.3
+        ;HEIGHT:0.3
+        G1 Z0.3
+        ;TYPE:Skirt/Brim
+        ;WIDTH:0.5
+        G1 X10 Y0 E2
+        G1 X10 Y10
+        G1 E1.5
+        G1 E2
+        ;TYPE:External perimeter
+        ;WIDTH:0.42
+        G1 X0 Y10 E3 ; comment
+        G92 E0
+        ;LAYER_CHANGE
+        ;Z:0.5
+        ;HEIGHT:0.2
+        ;LAYER_CHANGE
+        ;Z:0.7
+        ;HEIGHT:0.2
+        M83
+        ;TYPE:Internal infill
+        G1 X5 Y5 E0.4
+        G1 X6 Y5 E-0.8
+        """
+        let t = Toolpath.parse(gcode)
+        // The start-up line before the first layer and the empty layer are left out.
+        XCTAssertEqual(t.layers.count, 2)
+        XCTAssertEqual(t.layers[0].z, 0.3)
+        XCTAssertEqual(t.layers[0].segments.map(\.kind), [.skirt, .outerWall])
+        XCTAssertEqual(t.layers[0].segments[0].width, 0.5)
+        XCTAssertEqual(t.layers[0].segments[1].from, SIMD2(10, 10))
+        XCTAssertEqual(t.layers[0].segments[1].to, SIMD2(0, 10))
+        XCTAssertEqual(t.layers[1].z, 0.7)
+        XCTAssertEqual(t.layers[1].height, 0.2)
+        XCTAssertEqual(t.layers[1].segments.count, 1)
+        XCTAssertEqual(t.layers[1].segments[0].kind, .infill)
+    }
+}

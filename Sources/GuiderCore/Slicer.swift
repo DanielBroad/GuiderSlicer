@@ -20,6 +20,8 @@ public struct SliceOutput: Sendable {
     public var filamentMM: Double
     public var layerCount: Int
     public var warnings: [String]
+    /// The extrusion moves, for the layer preview.
+    public var toolpath: Toolpath
 
     /// Filament weight in grams for a 1.75 mm filament.
     public func filamentGrams(density: Double) -> Double {
@@ -82,7 +84,7 @@ public enum Slicer {
         let header = GXWriter.Header(settings: settings, printSeconds: converted.printSeconds, filamentMM: converted.filamentMM)
         let gx = GXWriter.data(header: header, thumbnailBMP: thumbnailBMP ?? BMP.blankThumbnail(), gcode: converted.gcode)
         return SliceOutput(gx: gx, printSeconds: converted.printSeconds, filamentMM: converted.filamentMM,
-                           layerCount: converted.layerCount, warnings: warnings)
+                           layerCount: converted.layerCount, warnings: warnings, toolpath: Toolpath.parse(raw))
     }
 
     /// Marlin set-up commands PrusaSlicer always writes, which FlashForge firmware doesn't need.

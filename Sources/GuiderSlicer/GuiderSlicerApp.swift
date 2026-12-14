@@ -32,6 +32,9 @@ struct GuiderSlicerApp: App {
                     .disabled(store.models.isEmpty || store.isSlicing || store.sendProgress != nil)
             }
             CommandGroup(before: .toolbar) {
+                Button(store.showPreview ? "Show Models" : "Show Layer Preview") { store.togglePreview() }
+                    .keyboardShortcut("l")
+                    .disabled(store.models.isEmpty || store.isSlicing || store.sendProgress != nil)
                 Button("Reset View") { store.resetView() }
                     .keyboardShortcut("0")
                 Divider()

@@ -15,6 +15,9 @@ struct ContentView: View {
                     if store.models.isEmpty {
                         emptyHint
                     }
+                    if store.showPreview, let preview = store.preview {
+                        PreviewControls(store: store, toolpath: preview)
+                    }
                     if store.layFlatMode {
                         Text("Click the face that should rest on the bed")
                             .padding(8)
@@ -84,6 +87,11 @@ struct ContentView: View {
             if store.isSlicing {
                 ProgressView().controlSize(.small)
             }
+            Button { store.togglePreview() } label: {
+                Label("Preview", systemImage: store.showPreview ? "square.3.layers.3d.top.filled" : "square.3.layers.3d")
+            }
+            .help(store.showPreview ? "Back to the models (⌘L)" : "Slice and show the print layer by layer (⌘L)")
+            .disabled(store.models.isEmpty || store.isSlicing || store.sendProgress != nil)
             Button { store.sliceAndSave() } label: { Label("Save", systemImage: "square.and.arrow.down") }
                 .help("Slice and save a .gx file for the Guider II (⌘E)")
                 .disabled(busy)
@@ -142,5 +150,52 @@ struct StatusBar: View {
     static func duration(_ seconds: Int) -> String {
         let h = seconds / 3600, m = (seconds % 3600) / 60
         return h > 0 ? "\(h) h \(m) min" : "\(max(m, 1)) min"
+    }
+}
+
+/// The layer slider and colour key shown over the 3D view in preview.
+private struct PreviewControls: View {
+    @ObservedObject var store: PlateStore
+    let toolpath: Toolpath
+
+    var body: some View {
+        let count = toolpath.layers.count
+        let layer = min(store.previewLayer, count - 1)
+        VStack {
+            HStack(alignment: .top) {
+                Spacer()
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(store.previewKinds, id: \.self) { kind in
+                        HStack(spacing: 6) {
+                            RoundedRectangle(cornerRadius: 2).fill(Color(nsColor: PreviewBuilding.colour(kind)))
+                                .frame(width: 14, height: 8)
+                            Text(kind.label)
+                        }
+                    }
+                }
+                .font(.caption)
+                .padding(10)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            }
+            Spacer()
+            HStack(spacing: 10) {
+                Button { store.stepLayer(-1) } label: { Image(systemName: "chevron.down") }
+                    .keyboardShortcut(.downArrow, modifiers: [])
+                    .help("Down a layer (↓)")
+                Slider(value: Binding(get: { Double(layer) }, set: { store.previewLayer = Int($0.rounded()) }),
+                       in: 0...Double(max(count - 1, 1)))
+                Button { store.stepLayer(1) } label: { Image(systemName: "chevron.up") }
+                    .keyboardShortcut(.upArrow, modifiers: [])
+                    .help("Up a layer (↑)")
+                Text("Layer \(layer + 1) of \(count) · \(String(format: "%.2f", toolpath.layers[layer].z)) mm")
+                    .monospacedDigit()
+                    .frame(minWidth: 170, alignment: .leading)
+                Button("Edit Models") { store.showPreview = false }
+            }
+            .padding(10)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        }
+        .padding(12)
+        .disabled(count == 0)
     }
 }

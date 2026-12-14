@@ -10,12 +10,68 @@ final class PlateStore: ObservableObject {
     @Published var models: [PlacedModel] = []
     @Published var selectedID: UUID?
     @Published var layFlatMode = false
-    @Published var settings: PrintSettings { didSet { saveSettings() } }
+    @Published var settings: PrintSettings {
+        didSet {
+            saveSettings()
+            if settings != oldValue { clearPreview() }
+        }
+    }
     @Published var isSlicing = false
     @Published var lastSlice: SliceSummary?
     @Published var errorMessage: String?
     /// Bumped when geometry changes so the 3D view rebuilds.
     @Published private(set) var revision = 0
+    // MARK: Layer preview
+
+    /// The toolpath of the last slice; nil once the models or settings change.
+    @Published private(set) var preview: Toolpath?
+    /// Bumped whenever `preview` is replaced, so the 3D view rebuilds it.
+    @Published private(set) var previewRevision = 0
+    /// Showing the toolpath instead of the models.
+    @Published var showPreview = false
+    /// The highest layer shown, counted from 0.
+    @Published var previewLayer = 0
+    /// The kinds of extrusion in the preview, for its colour key.
+    @Published private(set) var previewKinds: [Toolpath.Kind] = []
+
+    private func setPreview(_ toolpath: Toolpath) {
+        preview = toolpath
+        previewRevision += 1
+        var kinds = Set<Toolpath.Kind>()
+        for layer in toolpath.layers {
+            for s in layer.segments { kinds.insert(s.kind) }
+            if kinds.count == Toolpath.Kind.allCases.count { break }
+        }
+        previewKinds = kinds.sorted { $0.rawValue < $1.rawValue }
+        previewLayer = max(0, toolpath.layers.count - 1)
+        showPreview = !toolpath.layers.isEmpty
+    }
+
+    private func clearPreview() {
+        guard preview != nil else { return }
+        preview = nil
+        previewRevision += 1
+        showPreview = false
+    }
+
+    func stepLayer(_ delta: Int) {
+        guard let p = preview, !p.layers.isEmpty else { return }
+        previewLayer = min(p.layers.count - 1, max(0, previewLayer + delta))
+    }
+
+    /// Shows the preview, slicing first if there isn't one.
+    func togglePreview() {
+        if preview != nil {
+            showPreview.toggle()
+            return
+        }
+        guard plateReady else { return }
+        Task {
+            guard let out = await slicePlate() else { return }
+            lastSlice = summary(out, done: "Sliced")
+        }
+    }
+
     /// Bumped to put the 3D view's camera back where it started.
     @Published private(set) var viewResetCount = 0
 
@@ -144,6 +200,7 @@ final class PlateStore: ObservableObject {
 
     private func changed() {
         lastSlice = nil
+        clearPreview()
         revision += 1
     }
 
@@ -157,7 +214,9 @@ final class PlateStore: ObservableObject {
         isSlicing = true
         defer { isSlicing = false }
         do {
-            return try await Slicer.slice(mesh: mesh, settings: settings, thumbnailBMP: thumbnail)
+            let out = try await Slicer.slice(mesh: mesh, settings: settings, thumbnailBMP: thumbnail)
+            setPreview(out.toolpath)
+            return out
         } catch {
             errorMessage = error.localizedDescription
             return nil

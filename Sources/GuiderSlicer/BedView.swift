@@ -99,11 +99,61 @@ struct BedView: NSViewRepresentable {
             placeCamera()
         }
 
+        // MARK: Layer preview
+
+        private let previewRoot = SCNNode()
+        private var layerNodes: [SCNNode] = []
+        private var lastPreviewRevision = 0
+        private var shownLayer = -1
+        private var buildTask: Task<Void, Never>?
+
+        private func updatePreview() {
+            if store.previewRevision != lastPreviewRevision {
+                lastPreviewRevision = store.previewRevision
+                buildTask?.cancel()
+                previewRoot.childNodes.forEach { $0.removeFromParentNode() }
+                layerNodes = []
+                shownLayer = -1
+                if previewRoot.parent == nil { bedRoot.addChildNode(previewRoot) }
+                if let toolpath = store.preview { build(toolpath) }
+            }
+            previewRoot.isHidden = !store.showPreview
+            for node in nodes.values { node.isHidden = store.showPreview }
+            if store.previewLayer != shownLayer { showLayers() }
+        }
+
+        /// Builds the layers' geometry in the background, a batch at a time,
+        /// so big prints appear bottom first instead of freezing the window.
+        private func build(_ toolpath: Toolpath) {
+            let layers = toolpath.layers
+            buildTask = Task { [weak self] in
+                var start = 0
+                while start < layers.count {
+                    let batch = Array(layers[start..<min(start + 20, layers.count)])
+                    let meshes = await Task.detached(priority: .userInitiated) { batch.map(PreviewBuilding.mesh(for:)) }.value
+                    guard let self, !Task.isCancelled else { return }
+                    for mesh in meshes {
+                        let node = PreviewBuilding.node(for: mesh, materials: PreviewBuilding.materials)
+                        node.isHidden = self.layerNodes.count > self.store.previewLayer
+                        self.layerNodes.append(node)
+                        self.previewRoot.addChildNode(node)
+                    }
+                    start += batch.count
+                }
+            }
+        }
+
+        private func showLayers() {
+            shownLayer = store.previewLayer
+            for (i, node) in layerNodes.enumerated() { node.isHidden = i > shownLayer }
+        }
+
         func update(view: SCNView) {
             if store.viewResetCount != lastViewReset {
                 lastViewReset = store.viewResetCount
                 resetCamera()
             }
+            updatePreview()
             guard store.revision != lastRevision || store.selectedID != lastSelection else { return }
             lastRevision = store.revision
             lastSelection = store.selectedID
@@ -120,6 +170,7 @@ struct BedView: NSViewRepresentable {
                     node = SCNNode(geometry: SceneBuilding.geometry(for: model.source))
                     node.name = model.id.uuidString
                     node.categoryBitMask = 2
+                    node.isHidden = store.showPreview
                     bedRoot.addChildNode(node)
                     nodes[model.id] = node
                 }
@@ -139,6 +190,7 @@ struct BedView: NSViewRepresentable {
 
         /// Returns true when the click was on a model (so the camera shouldn't move).
         func mouseDown(at point: CGPoint, in view: SCNView) -> Bool {
+            if store.showPreview { return false }
             let hits = view.hitTest(point, options: [.categoryBitMask: 2, .searchMode: SCNHitTestSearchMode.closest.rawValue])
             guard let hit = hits.first, let name = hit.node.name, let id = UUID(uuidString: name),
                   let model = store.models.first(where: { $0.id == id }) else {

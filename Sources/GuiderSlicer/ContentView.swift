@@ -73,6 +73,16 @@ struct ContentView: View {
                 .help("Lay out all the models on the bed, 5 mm apart (⇧⌘A)")
                 .disabled(store.models.isEmpty)
         }
+        // The window's name, centred between the bed and selection groups; the
+        // system title is hidden (ToolbarLabels). Before macOS 26 there are no
+        // flexible spaces, so it goes in the centre slot instead.
+        if #available(macOS 26, *) {
+            ToolbarSpacer(.flexible)
+            ToolbarItem { windowTitle }.sharedBackgroundVisibility(.hidden)
+            ToolbarSpacer(.flexible)
+        } else {
+            ToolbarItem(placement: .principal) { windowTitle }
+        }
         ToolbarItemGroup {
             let none = !store.hasSelection || store.showPreview
             Button { store.duplicateSelected() } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
@@ -113,6 +123,12 @@ struct ContentView: View {
             Button { openWindow(id: PrinterFilesCommand.windowID) } label: { Label("Printer Files", systemImage: "tray.full") }
                 .help("See and print the files stored on the printer (⇧⌘P)")
         }
+    }
+
+    private var windowTitle: some View {
+        // Toolbar items line up with the icons; the labels below them make the
+        // bar taller, so move the title down to its middle.
+        Text("GuiderSlicer").font(.headline).fixedSize().offset(y: 8)
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
@@ -225,8 +241,9 @@ private struct PreviewControls: View {
     }
 }
 
-/// Shows the window's toolbar with a label under each icon. Right-clicking the
-/// toolbar can still switch to icons only.
+/// Shows the window's toolbar with a label under each icon, and hides the system
+/// title, which the toolbar shows centred instead. Right-clicking the toolbar
+/// can still switch to icons only.
 private struct ToolbarLabels: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { Probe() }
     func updateNSView(_ view: NSView, context: Context) {}
@@ -236,11 +253,16 @@ private struct ToolbarLabels: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard !done, let window else { return }
-            // The toolbar is attached just after the window appears.
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let toolbar = window.toolbar else { return }
-                toolbar.displayMode = .iconAndLabel
-                self.done = true
+            done = true
+            window.titleVisibility = .hidden
+            // SwiftUI attaches the toolbar after the window appears and may set
+            // its display mode as it does, so set it once that has settled.
+            for delay in [0.0, 0.5] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    // A centred item makes AppKit pick the compact style, which has no labels.
+                    window.toolbarStyle = .unified
+                    window.toolbar?.displayMode = .iconAndLabel
+                }
             }
         }
     }

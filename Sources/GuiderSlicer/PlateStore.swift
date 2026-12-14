@@ -16,6 +16,10 @@ final class PlateStore: ObservableObject {
     @Published var errorMessage: String?
     /// Bumped when geometry changes so the 3D view rebuilds.
     @Published private(set) var revision = 0
+    /// Bumped to put the 3D view's camera back where it started.
+    @Published private(set) var viewResetCount = 0
+
+    func resetView() { viewResetCount += 1 }
 
     struct SliceSummary {
         /// "Saved Part.gx", "Printing Part.gx", …

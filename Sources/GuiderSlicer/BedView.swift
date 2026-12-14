@@ -4,7 +4,8 @@ import SceneKit
 import SwiftUI
 import simd
 
-/// The 3D bed. Drag a model to move it; drag empty space to orbit, scroll to zoom.
+/// The 3D bed, with FlashPrint's mouse controls: left-drag a model to move it,
+/// left-drag empty space to pan, right-drag (or ⌥-drag) to rotate, scroll or pinch to zoom.
 struct BedView: NSViewRepresentable {
     @ObservedObject var store: PlateStore
 
@@ -15,12 +16,9 @@ struct BedView: NSViewRepresentable {
         view.coordinator = context.coordinator
         view.scene = context.coordinator.scene
         view.backgroundColor = Palette.background
-        view.allowsCameraControl = true
-        view.defaultCameraController.interactionMode = .orbitTurntable
-        view.defaultCameraController.inertiaEnabled = false
+        view.allowsCameraControl = false
         view.antialiasingMode = .multisampling4X
         view.pointOfView = context.coordinator.cameraNode
-        view.defaultCameraController.target = SCNVector3(0, 40, 0)
         context.coordinator.update(view: view)
         return view
     }
@@ -52,12 +50,60 @@ struct BedView: NSViewRepresentable {
             camera.zFar = 5000
             camera.fieldOfView = 40
             cameraNode.camera = camera
-            cameraNode.position = SCNVector3(0, 330, 430)
-            cameraNode.look(at: SCNVector3(0, 40, 0))
             scene.rootNode.addChildNode(cameraNode)
+            placeCamera()
+        }
+
+        // MARK: Camera
+
+        /// The camera circles `target` (SceneKit world, Y up) at `distance`;
+        /// yaw turns it round the vertical, pitch raises it above the bed.
+        private static let home = (target: SIMD3<Float>(0, 40, 0), yaw: Float(0), pitch: Float(34), distance: Float(520))
+        private var target = home.target
+        private var yaw = home.yaw
+        private var pitch = home.pitch
+        private var distance = home.distance
+        private var lastViewReset = 0
+
+        private func placeCamera() {
+            let y = yaw * .pi / 180, p = pitch * .pi / 180
+            let offset = SIMD3(sin(y) * cos(p), sin(p), cos(y) * cos(p)) * distance
+            cameraNode.simdPosition = target + offset
+            cameraNode.simdLook(at: target, up: SIMD3(0, 1, 0), localFront: SIMD3(0, 0, -1))
+        }
+
+        func resetCamera() {
+            (target, yaw, pitch, distance) = Self.home
+            placeCamera()
+        }
+
+        func rotate(dx: CGFloat, dy: CGFloat) {
+            yaw -= Float(dx) * 0.4
+            pitch = min(89, max(-89, pitch + Float(dy) * 0.4))
+            placeCamera()
+        }
+
+        /// Moves the view so the bed follows the mouse.
+        func pan(dx: CGFloat, dy: CGFloat, viewHeight: CGFloat) {
+            let fov = Float(cameraNode.camera?.fieldOfView ?? 40) * .pi / 180
+            let perPoint = 2 * distance * tan(fov / 2) / Float(max(viewHeight, 1))
+            let right = cameraNode.simdWorldRight
+            let up = cameraNode.simdWorldUp
+            target -= (right * Float(dx) - up * Float(dy)) * perPoint
+            placeCamera()
+        }
+
+        /// factor > 1 zooms in.
+        func zoom(by factor: CGFloat) {
+            distance = min(2500, max(40, distance / Float(factor)))
+            placeCamera()
         }
 
         func update(view: SCNView) {
+            if store.viewResetCount != lastViewReset {
+                lastViewReset = store.viewResetCount
+                resetCamera()
+            }
             guard store.revision != lastRevision || store.selectedID != lastSelection else { return }
             lastRevision = store.revision
             lastSelection = store.selectedID
@@ -142,32 +188,54 @@ struct BedView: NSViewRepresentable {
 
 final class BedSCNView: SCNView {
     weak var coordinator: BedView.Coordinator?
-    private var draggingModel = false
+
+    private enum Drag { case none, model, pan, rotate }
+    private var drag = Drag.none
+    private var last = CGPoint.zero
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        if coordinator?.mouseDown(at: p, in: self) == true {
-            draggingModel = true
+        last = p
+        if event.modifierFlags.contains(.option) {
+            drag = .rotate  // for trackpads without a right button
+        } else if coordinator?.mouseDown(at: p, in: self) == true {
+            drag = .model
         } else {
-            draggingModel = false
-            super.mouseDown(with: event)
+            drag = .pan
         }
     }
 
     override func mouseDragged(with event: NSEvent) {
-        if draggingModel {
-            coordinator?.mouseDragged(to: convert(event.locationInWindow, from: nil), in: self)
-        } else {
-            super.mouseDragged(with: event)
+        let p = convert(event.locationInWindow, from: nil)
+        defer { last = p }
+        switch drag {
+        case .model: coordinator?.mouseDragged(to: p, in: self)
+        case .pan: coordinator?.pan(dx: p.x - last.x, dy: last.y - p.y, viewHeight: bounds.height)
+        case .rotate: coordinator?.rotate(dx: p.x - last.x, dy: last.y - p.y)
+        case .none: break
         }
     }
 
     override func mouseUp(with event: NSEvent) {
-        if draggingModel {
-            coordinator?.mouseUp()
-            draggingModel = false
-        } else {
-            super.mouseUp(with: event)
-        }
+        if drag == .model { coordinator?.mouseUp() }
+        drag = .none
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        last = convert(event.locationInWindow, from: nil)
+        drag = .rotate
+    }
+
+    override func rightMouseDragged(with event: NSEvent) { mouseDragged(with: event) }
+    override func rightMouseUp(with event: NSEvent) { drag = .none }
+
+    override func scrollWheel(with event: NSEvent) {
+        // A mouse wheel gives a few whole steps; a trackpad gives many small deltas.
+        let dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 12
+        coordinator?.zoom(by: pow(1.006, dy))
+    }
+
+    override func magnify(with event: NSEvent) {
+        coordinator?.zoom(by: 1 + event.magnification)
     }
 }

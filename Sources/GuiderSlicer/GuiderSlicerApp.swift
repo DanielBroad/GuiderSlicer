@@ -31,6 +31,11 @@ struct GuiderSlicerApp: App {
                     .keyboardShortcut("p")
                     .disabled(store.models.isEmpty || store.isSlicing || store.sendProgress != nil)
             }
+            CommandGroup(before: .toolbar) {
+                Button("Reset View") { store.resetView() }
+                    .keyboardShortcut("0")
+                Divider()
+            }
             CommandMenu("Model") {
                 Button("Remove") { store.removeSelected() }
                     .keyboardShortcut(.delete, modifiers: [])

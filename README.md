@@ -45,7 +45,9 @@ swift scripts/make-icon.swift     # redraw Resources/AppIcon.icns
 ## Using it
 
 - **Add models:** ⌘O, or drop STL, OBJ or 3MF files on the window.
-- **Move:** drag a model. Drag empty space to orbit the view, and scroll to zoom.
+- **View (as FlashPrint):** drag empty space to pan, right-drag to rotate (or
+  ⌥-drag on a trackpad), and scroll or pinch to zoom. Reset View is ⌘0.
+- **Move:** drag a model.
 - **Lay flat:** choose Lay Flat (⌥⌘F), then click the face that should sit on the bed.
 - **Rotate:** turn 90° about X, Y or Z (⌘1, ⌘2, ⌘3); Centre on Bed is ⌘K. Scale from the side panel.
 - **Bed adhesion:** None, Brim or Raft; the skirt is a separate switch.

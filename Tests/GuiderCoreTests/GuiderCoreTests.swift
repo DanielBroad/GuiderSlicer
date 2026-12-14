@@ -371,3 +371,44 @@ final class ToolpathTests: XCTestCase {
         XCTAssertEqual(t.layers[1].segments[0].kind, .infill)
     }
 }
+
+final class DuplicateTests: XCTestCase {
+    func box(_ x: Float, _ y: Float, _ z: Float) -> Mesh {
+        let p: [SIMD3<Float>] = [SIMD3(0, 0, 0), SIMD3(x, 0, 0), SIMD3(x, y, 0), SIMD3(0, y, 0),
+                                 SIMD3(0, 0, z), SIMD3(x, 0, z), SIMD3(x, y, z), SIMD3(0, y, z)]
+        let f = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4),
+                 (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)]
+        return Mesh(vertices: f.flatMap { [p[$0.0], p[$0.1], p[$0.2]] })
+    }
+
+    func testCopyKeepsShapeButNotIdentity() {
+        var m = PlacedModel(name: "part", mesh: box(20, 10, 5))
+        m.rotate(degrees: 90, axis: SIMD3(0, 0, 1))
+        m.scale = 1.5
+        m.position = SIMD2(12, -7)
+        let c = m.duplicated()
+        XCTAssertNotEqual(c.id, m.id)
+        XCTAssertEqual(c.name, "part")
+        XCTAssertEqual(c.scale, 1.5)
+        XCTAssertEqual(c.position, m.position)
+        XCTAssertEqual(c.placedBounds.size.x, m.placedBounds.size.x, accuracy: 1e-3)
+        XCTAssertEqual(c.placedBounds.size.y, m.placedBounds.size.y, accuracy: 1e-3)
+    }
+
+    func testSpotBesidePrefersRightThenOtherSides() {
+        let m = PlacedModel(name: "a", mesh: box(20, 10, 5))  // at the centre
+        XCTAssertEqual(PlateCheck.spotBeside(m, among: [m]), SIMD2(25, 0))
+
+        // Right side taken: goes left.
+        var right = m.duplicated(); right.position = SIMD2(25, 0)
+        XCTAssertEqual(PlateCheck.spotBeside(m, among: [m, right]), SIMD2(-25, 0))
+
+        // At the bed's right edge: right would overhang, so left.
+        var edge = m; edge.position = SIMD2(GuiderII.bedWidth / 2 - 10, 0)
+        XCTAssertEqual(PlateCheck.spotBeside(edge, among: [edge]), SIMD2(GuiderII.bedWidth / 2 - 35, 0))
+
+        // Too big for any side of a full-width bed: nil.
+        let huge = PlacedModel(name: "big", mesh: box(200, 200, 5))
+        XCTAssertNil(PlateCheck.spotBeside(huge, among: [huge]))
+    }
+}

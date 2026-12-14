@@ -41,6 +41,9 @@ struct GuiderSlicerApp: App {
                 Divider()
             }
             CommandMenu("Model") {
+                Button("Duplicate") { store.duplicateSelected() }
+                    .keyboardShortcut("d")
+                    .disabled(store.selectedIndex == nil)
                 Button("Remove") { store.removeSelected() }
                     .keyboardShortcut(.delete, modifiers: [])
                     .disabled(store.selectedIndex == nil)

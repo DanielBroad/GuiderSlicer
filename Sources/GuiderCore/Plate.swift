@@ -33,6 +33,15 @@ public struct PlacedModel: Identifiable, Sendable {
     public var placedMesh: Mesh { source.transformed(by: matrix) }
     public var placedBounds: BoundingBox { placedMesh.bounds }
 
+    /// A new model (its own id) with the same shape, name, rotation, scale and position.
+    public func duplicated() -> PlacedModel {
+        var copy = PlacedModel(name: name, mesh: source)
+        copy.rotation = rotation
+        copy.scale = scale
+        copy.position = position
+        return copy
+    }
+
     public mutating func rotate(degrees: Float, axis: SIMD3<Float>) {
         rotation = (simd_quatf(angle: degrees * .pi / 180, axis: simd_normalize(axis)) * rotation).normalized
     }
@@ -58,6 +67,30 @@ public struct PlacedModel: Identifiable, Sendable {
 }
 
 public enum PlateCheck {
+    /// Where a copy of `model` can go beside it, on the bed and clear of
+    /// `others` by `gap` mm: right, left, behind or in front, in that order.
+    /// Nil when none of those is free.
+    public static func spotBeside(_ model: PlacedModel, among others: [PlacedModel], gap: Float = 5) -> SIMD2<Float>? {
+        let b = model.placedBounds
+        let size = SIMD2(b.size.x, b.size.y)
+        let step = size + gap
+        let taken = others.map { o -> (SIMD2<Float>, SIMD2<Float>) in
+            let ob = o.placedBounds
+            return (SIMD2(ob.min.x, ob.min.y), SIMD2(ob.max.x, ob.max.y))
+        }
+        let halfBed = SIMD2(GuiderII.bedWidth, GuiderII.bedDepth) / 2
+        for offset in [SIMD2(step.x, 0), SIMD2(-step.x, 0), SIMD2(0, step.y), SIMD2(0, -step.y)] {
+            let p = model.position + offset
+            let lo = p - size / 2, hi = p + size / 2
+            guard lo.x >= -halfBed.x, lo.y >= -halfBed.y, hi.x <= halfBed.x, hi.y <= halfBed.y else { continue }
+            let clear = taken.allSatisfy { t in
+                hi.x + gap <= t.0.x || lo.x - gap >= t.1.x || hi.y + gap <= t.0.y || lo.y - gap >= t.1.y
+            }
+            if clear { return SIMD2(p.x.rounded(), p.y.rounded()) }
+        }
+        return nil
+    }
+
     /// Problems that stop a model printing on the Guider II, or an empty list.
     public static func problems(_ models: [PlacedModel]) -> [String] {
         models.flatMap(problems)

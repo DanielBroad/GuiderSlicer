@@ -142,6 +142,16 @@ final class PlateStore: ObservableObject {
         return SIMD2(used.max.x + 5 + width / 2, 0)
     }
 
+    /// Adds a copy of the selected model beside it and selects the copy.
+    func duplicateSelected() {
+        guard let i = selectedIndex else { return }
+        var copy = models[i].duplicated()
+        copy.position = PlateCheck.spotBeside(models[i], among: models) ?? freeSpot(for: copy)
+        models.append(copy)
+        selectedID = copy.id
+        changed()
+    }
+
     func removeSelected() {
         guard let i = selectedIndex else { return }
         models.remove(at: i)

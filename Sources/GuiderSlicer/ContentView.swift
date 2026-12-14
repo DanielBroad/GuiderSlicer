@@ -80,6 +80,8 @@ struct ContentView: View {
                 Button("Reset Rotation and Scale") { store.resetSelected() }
             } label: { Label("Rotate", systemImage: "rotate.3d") }
                 .help("Rotate the selected model").disabled(none)
+            Button { store.duplicateSelected() } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
+                .help("Add a copy of the selected model beside it (⌘D)").disabled(none)
             Button { store.removeSelected() } label: { Label("Remove", systemImage: "trash") }
                 .help("Remove the selected model (⌫)").disabled(none)
         }

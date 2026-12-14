@@ -28,6 +28,39 @@ final class EndToEndTests: XCTestCase {
         return (out, String(decoding: parsed.gcode, as: UTF8.self))
     }
 
+    func testEstimateMatchesTheFullSlice() async throws {
+        guard let engine = Slicer.findEngine(userPath: nil) else { throw XCTSkip("PrusaSlicer not installed") }
+        let m = PlacedModel(name: "cube", mesh: cube(20))
+        let est = try await Slicer.estimate(mesh: m.placedMesh, settings: PrintSettings(), engine: engine)
+        let (out, _) = try await slice(m, PrintSettings(), name: "cube-estimate")
+        XCTAssertEqual(est.printSeconds, out.printSeconds)
+        XCTAssertEqual(est.filamentMM, out.filamentMM, accuracy: 0.01)
+        XCTAssertEqual(est.layerCount, out.layerCount)
+        XCTAssertEqual(est.filamentGrams(density: 1.24), out.filamentGrams(density: 1.24), accuracy: 0.001)
+    }
+
+    func testCancellingAnEstimateStopsTheSlicer() async throws {
+        guard let engine = Slicer.findEngine(userPath: nil) else { throw XCTSkip("PrusaSlicer not installed") }
+        // Big enough to take several seconds to slice.
+        var models = [PlacedModel]()
+        for i in 0..<9 {
+            var m = PlacedModel(name: "c\(i)", mesh: cube(60))
+            m.position = SIMD2(Float(i % 3 - 1) * 80, Float(i / 3 - 1) * 75)
+            models.append(m)
+        }
+        let mesh = PlateCheck.mergedMesh(models)
+        let task = Task { try await Slicer.estimate(mesh: mesh, settings: PrintSettings(), engine: engine) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let start = Date()
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("finished despite being cancelled")
+        } catch is CancellationError {
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1.5, "the slicer should stop promptly")
+    }
+
     func testCubeOffCentre() async throws {
         var m = PlacedModel(name: "cube", mesh: cube(20))
         m.position = SIMD2(30, -40)

@@ -67,46 +67,115 @@ public struct PlacedModel: Identifiable, Sendable {
 }
 
 public enum PlateCheck {
+    /// A model's outline on the bed, as a rectangle.
+    public struct Footprint: Sendable {
+        public var min: SIMD2<Float>
+        public var max: SIMD2<Float>
+        public var size: SIMD2<Float> { max - min }
+
+        public init(_ m: PlacedModel) {
+            let b = m.placedBounds
+            min = SIMD2(b.min.x, b.min.y)
+            max = SIMD2(b.max.x, b.max.y)
+        }
+
+        public init(centre: SIMD2<Float>, size: SIMD2<Float>) {
+            min = centre - size / 2
+            max = centre + size / 2
+        }
+    }
+
     /// The free position nearest `near` for a model of `model`'s footprint: on
     /// the bed and at least `gap` mm from every model in `others` (footprints
     /// compared as rectangles). Searches the whole bed in 1 mm steps; nil when
     /// the bed has no room. Ties go to the right, then behind.
     public static func freeSpot(for model: PlacedModel, near: SIMD2<Float>, among others: [PlacedModel],
                                 gap: Float = 5) -> SIMD2<Float>? {
-        let b = model.placedBounds
-        let half = SIMD2(b.size.x, b.size.y) / 2
+        freeSpot(size: Footprint(model).size, near: near, taken: others.map(Footprint.init), gap: gap)
+    }
+
+    /// The same, for a footprint `size` among outlines worked out already.
+    ///
+    /// The nearest free point is `near` itself or lies on the edge of the free
+    /// area, which runs along the bed's edges and the gap-widened outlines. So
+    /// only spots lined up with one of those edges, or with `near`, need testing.
+    public static func freeSpot(size: SIMD2<Float>, near: SIMD2<Float>, taken: [Footprint],
+                                gap: Float = 5) -> SIMD2<Float>? {
+        let half = size / 2
         let halfBed = SIMD2(GuiderII.bedWidth, GuiderII.bedDepth) / 2
         let lo = -halfBed + half, hi = halfBed - half
         guard lo.x <= hi.x, lo.y <= hi.y else { return nil }
-        // Footprints grown by the gap, so a spot is free when its own rectangle misses them all.
-        let taken = others.map { o -> (SIMD2<Float>, SIMD2<Float>) in
-            let ob = o.placedBounds
-            return (SIMD2(ob.min.x, ob.min.y) - gap, SIMD2(ob.max.x, ob.max.y) + gap)
-        }
+        // Outlines grown by the gap and by half this model, so a centre is free when it's outside them all.
+        let blocked = taken.map { (lo: $0.min - gap - half, hi: $0.max + gap + half) }
+        let slack: Float = 1e-3
         func isFree(_ p: SIMD2<Float>) -> Bool {
-            let a = p - half, z = p + half
-            return taken.allSatisfy { z.x <= $0.0.x || a.x >= $0.1.x || z.y <= $0.0.y || a.y >= $0.1.y }
+            blocked.allSatisfy { p.x <= $0.lo.x + slack || p.x >= $0.hi.x - slack || p.y <= $0.lo.y + slack || p.y >= $0.hi.y - slack }
         }
-        // Whole-millimetre offsets from `near`, clamped to where the model fits on the bed.
-        let start = SIMD2(near.x.rounded(), near.y.rounded())
-        var candidates = [(d: Float, p: SIMD2<Float>)]()
-        let xs = Int((lo.x - start.x).rounded(.up))...Int((hi.x - start.x).rounded(.down))
-        let ys = Int((lo.y - start.y).rounded(.up))...Int((hi.y - start.y).rounded(.down))
-        guard !xs.isEmpty, !ys.isEmpty else { return nil }
-        candidates.reserveCapacity(xs.count * ys.count)
-        for dx in xs {
-            for dy in ys {
-                let o = SIMD2(Float(dx), Float(dy))
-                candidates.append((simd_length_squared(o), start + o))
+        func lines(_ k: Int) -> [Float] {
+            var v = [lo[k], hi[k], Swift.min(Swift.max(near[k], lo[k]), hi[k])]
+            for b in blocked { v += [b.lo[k], b.hi[k]] }
+            return Array(Set(v.filter { $0 >= lo[k] - slack && $0 <= hi[k] + slack }))
+        }
+        let xs = lines(0), ys = lines(1)
+        var best: (d: Float, p: SIMD2<Float>)?
+        for x in xs {
+            for y in ys {
+                let p = SIMD2(Swift.min(Swift.max(x, lo.x), hi.x), Swift.min(Swift.max(y, lo.y), hi.y))
+                let d = simd_length_squared(p - near)
+                if let b = best {
+                    // Nearer wins; on a tie, further right, then further back.
+                    let tie = abs(d - b.d) < slack
+                    guard (d < b.d && !tie) || (tie && (p.x > b.p.x + slack || (abs(p.x - b.p.x) <= slack && p.y > b.p.y))) else { continue }
+                }
+                if isFree(p) { best = (d, p) }
             }
         }
-        candidates.sort { a, b in
-            a.d != b.d ? a.d < b.d : (a.p.x != b.p.x ? a.p.x > b.p.x : a.p.y > b.p.y)
-        }
-        return candidates.first { isFree($0.p) }?.p
+        return best?.p
     }
 
-    /// Problems that stop a model printing on the Guider II, or an empty list.
+    /// Lays the models out on the bed: largest footprint first, each in the free
+    /// spot nearest the front-left corner (turned 90° if that's the only way it
+    /// fits), which keeps the leftover space in one piece; then the group is centred.
+    /// Models that can't fit are left to the right of the bed and counted in
+    /// `unplaced`. Order and ids are kept.
+    public static func arrange(_ models: [PlacedModel], gap: Float = 5) -> (models: [PlacedModel], unplaced: Int) {
+        // Each outline once: turning 90° about Z just swaps its width and depth.
+        let sizes = models.map { Footprint($0).size }
+        let order = models.indices.sorted { sizes[$0].x * sizes[$0].y > sizes[$1].x * sizes[$1].y }
+        var out = models
+        var taken = [Footprint]()
+        var unplaced = [Int]()
+        let corner = -SIMD2(GuiderII.bedWidth, GuiderII.bedDepth) / 2
+        for i in order {
+            let size = sizes[i], turned = SIMD2(size.y, size.x)
+            if let spot = freeSpot(size: size, near: corner, taken: taken, gap: gap) {
+                out[i].position = spot
+                taken.append(Footprint(centre: spot, size: size))
+            } else if let spot = freeSpot(size: turned, near: corner, taken: taken, gap: gap) {
+                out[i].rotate(degrees: 90, axis: SIMD3(0, 0, 1))
+                out[i].position = spot
+                taken.append(Footprint(centre: spot, size: turned))
+            } else {
+                unplaced.append(i)
+            }
+        }
+        // Centre the group, moving whole millimetres towards the centre so nothing crosses an edge.
+        if let first = taken.first {
+            let lo = taken.reduce(first.min) { simd_min($0, $1.min) }
+            let hi = taken.reduce(first.max) { simd_max($0, $1.max) }
+            let mid = (lo + hi) / 2
+            let shift = SIMD2(-mid.x.rounded(.towardZero), -mid.y.rounded(.towardZero))
+            for i in out.indices where !unplaced.contains(i) { out[i].position += shift }
+        }
+        // Anything that didn't fit goes in a row to the right of the bed, where it shows red.
+        var x = GuiderII.bedWidth / 2 + gap
+        for i in unplaced {
+            out[i].position = SIMD2(x + sizes[i].x / 2, 0)
+            x += sizes[i].x + gap
+        }
+        return (out, unplaced.count)
+    }
+
     public static func problems(_ models: [PlacedModel]) -> [String] {
         models.flatMap(problems)
     }

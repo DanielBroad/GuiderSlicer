@@ -63,6 +63,9 @@ struct ContentView: View {
         ToolbarItemGroup(placement: .navigation) {
             Button { store.showOpenPanel() } label: { Label("Add Model", systemImage: "plus") }
                 .help("Add models to the bed (⌘O)")
+            Button { store.arrange() } label: { Label("Arrange", systemImage: "square.grid.3x3.square") }
+                .help("Lay out all the models on the bed, 5 mm apart (⇧⌘A)")
+                .disabled(store.models.isEmpty)
         }
         ToolbarItemGroup {
             let none = store.selectedIndex == nil
@@ -141,6 +144,17 @@ struct StatusBar: View {
                     .foregroundStyle(.green)
                     .lineLimit(1)
                     .help(s.warnings.joined(separator: "\n"))
+            } else if let e = store.estimate {
+                if store.estimateIsStale { ProgressView().controlSize(.mini) }
+                Label("\(Self.duration(e.printSeconds)) · \(String(format: "%.1f m · %.0f g", e.filamentMM / 1000, e.filamentGrams(density: store.settings.material.density)))",
+                      systemImage: "clock")
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .opacity(store.estimateIsStale ? 0.5 : 1)
+                    .help("Estimated print time and filament (\(e.layerCount) layers), from PrusaSlicer. It updates a second after each change.")
+            } else if store.estimateIsStale {
+                ProgressView().controlSize(.mini)
+                Text("Estimating print time…").foregroundStyle(.secondary)
             } else if !store.engineInstalled {
                 Label("PrusaSlicer not found: needed for slicing", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)

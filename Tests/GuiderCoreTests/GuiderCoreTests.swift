@@ -435,3 +435,69 @@ final class DuplicateTests: XCTestCase {
         }
     }
 }
+
+final class ArrangeTests: XCTestCase {
+    private func box(_ x: Float, _ y: Float, _ z: Float) -> Mesh { DuplicateTests().box(x, y, z) }
+
+    private func assertApart(_ models: [PlacedModel], gap: Float = 5, file: StaticString = #filePath, line: UInt = #line) {
+        for (i, a) in models.enumerated() {
+            for b in models[(i + 1)...] {
+                let ab = a.placedBounds, bb = b.placedBounds
+                let apart = ab.max.x + gap <= bb.min.x + 1e-3 || bb.max.x + gap <= ab.min.x + 1e-3
+                    || ab.max.y + gap <= bb.min.y + 1e-3 || bb.max.y + gap <= ab.min.y + 1e-3
+                XCTAssertTrue(apart, "\(a.name) and \(b.name) are closer than \(gap) mm", file: file, line: line)
+            }
+        }
+    }
+
+    func testScatteredModelsAllEndUpOnTheBedApart() {
+        // Mixed sizes, piled on top of each other and off the bed.
+        let sizes: [(Float, Float)] = [(120, 80), (60, 60), (40, 12), (40, 12), (90, 30), (25, 25), (25, 25), (70, 50), (15, 100)]
+        var models = sizes.enumerated().map { i, s -> PlacedModel in
+            var m = PlacedModel(name: "m\(i)", mesh: box(s.0, s.1, 10))
+            m.position = SIMD2(Float(i) * 40 - 60, i.isMultiple(of: 2) ? 200 : 0)
+            return m
+        }
+        let ids = models.map(\.id)
+        let result = PlateCheck.arrange(models)
+        models = result.models
+        XCTAssertEqual(result.unplaced, 0)
+        XCTAssertEqual(models.map(\.id), ids, "order and identity kept")
+        XCTAssertTrue(PlateCheck.problems(models).isEmpty, "\(PlateCheck.problems(models))")
+        assertApart(models)
+        // Centred: the group's middle is within a millimetre of the bed's.
+        let b = models.dropFirst().reduce(models[0].placedBounds) { $0.union($1.placedBounds) }
+        XCTAssertEqual(b.center.x, 0, accuracy: 1)
+        XCTAssertEqual(b.center.y, 0, accuracy: 1)
+    }
+
+    func testTurnsAModelWhenThatIsTheOnlyWayItFits() {
+        // On the 280 × 250 bed, a 270 × 150 slab leaves a 95 mm strip; an
+        // 80 × 240 part only fits there turned to 240 × 80.
+        let big = PlacedModel(name: "big", mesh: box(270, 150, 5))
+        let tall = PlacedModel(name: "tall", mesh: box(80, 240, 5))
+        let result = PlateCheck.arrange([big, tall])
+        XCTAssertEqual(result.unplaced, 0)
+        XCTAssertTrue(PlateCheck.problems(result.models).isEmpty, "\(PlateCheck.problems(result.models))")
+        assertApart(result.models)
+        let t = result.models[1].placedBounds.size
+        XCTAssertEqual(t.x, 240, accuracy: 0.01, "turned to lie across the bed")
+    }
+
+    func testPacksIdenticalPartsAsTightlyAsAGrid() {
+        // 40 × 12 mm parts 5 mm apart: a grid from the corner holds 6 × 15 = 90.
+        let part = PlacedModel(name: "clip", mesh: box(40, 12, 10))
+        let models = (0..<90).map { _ in part.duplicated() }
+        let result = PlateCheck.arrange(models)
+        XCTAssertEqual(result.unplaced, 0)
+        XCTAssertTrue(PlateCheck.problems(result.models).isEmpty)
+    }
+
+    func testWhatCannotFitIsLeftOffTheBedAndCounted() {
+        let models = (0..<4).map { PlacedModel(name: "slab\($0)", mesh: box(200, 150, 5)) }
+        let result = PlateCheck.arrange(models)
+        XCTAssertEqual(result.unplaced, 3)
+        XCTAssertEqual(PlateCheck.problems(result.models).count, 3)
+        assertApart(result.models)
+    }
+}

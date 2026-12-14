@@ -13,7 +13,10 @@ final class PlateStore: ObservableObject {
     @Published var settings: PrintSettings {
         didSet {
             saveSettings()
-            if settings != oldValue { clearPreview() }
+            if settings != oldValue {
+                clearPreview()
+                scheduleEstimate()
+            }
         }
     }
     @Published var isSlicing = false
@@ -157,6 +160,19 @@ final class PlateStore: ObservableObject {
         changed()
     }
 
+    /// Lays out every model on the bed, centred, 5 mm apart.
+    func arrange() {
+        guard !models.isEmpty else { return }
+        let result = PlateCheck.arrange(models)
+        models = result.models
+        changed()
+        if result.unplaced > 0 {
+            errorMessage = result.unplaced == 1
+                ? "One model doesn't fit on the bed with the others; it's been left beside the bed."
+                : "\(result.unplaced) models don't fit on the bed with the others; they've been left beside the bed."
+        }
+    }
+
     func removeSelected() {
         guard let i = selectedIndex else { return }
         models.remove(at: i)
@@ -217,6 +233,49 @@ final class PlateStore: ObservableObject {
         lastSlice = nil
         clearPreview()
         revision += 1
+        scheduleEstimate()
+    }
+
+    // MARK: Print time estimate
+
+    /// How long the plate will take, from a background slice after each change.
+    @Published private(set) var estimate: Slicer.Estimate?
+    /// True from a change until its estimate arrives; `estimate` is then the old one.
+    @Published private(set) var estimateIsStale = false
+    private var estimateTask: Task<Void, Never>?
+
+    /// Re-estimates a second after the last change, cancelling any estimate still running.
+    private func scheduleEstimate() {
+        estimateTask?.cancel()
+        guard !models.isEmpty, problems.isEmpty, engineInstalled else {
+            estimate = nil
+            estimateIsStale = false
+            return
+        }
+        estimateIsStale = true
+        let models = self.models, settings = self.settings
+        estimateTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            // Off the main thread; a newer change cancels it, which stops the slicer.
+            let work = Task.detached(priority: .utility) {
+                try await Slicer.estimate(mesh: PlateCheck.mergedMesh(models), settings: settings)
+            }
+            let result = try? await withTaskCancellationHandler {
+                try await work.value
+            } onCancel: {
+                work.cancel()
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.estimate = result
+            self.estimateIsStale = false
+        }
+    }
+
+    private func useForEstimate(_ out: SliceOutput) {
+        estimateTask?.cancel()
+        estimate = Slicer.Estimate(printSeconds: out.printSeconds, filamentMM: out.filamentMM, layerCount: out.layerCount)
+        estimateIsStale = false
     }
 
     // MARK: Slicing
@@ -231,6 +290,7 @@ final class PlateStore: ObservableObject {
         do {
             let out = try await Slicer.slice(mesh: mesh, settings: settings, thumbnailBMP: thumbnail)
             setPreview(out.toolpath)
+            useForEstimate(out)
             return out
         } catch {
             errorMessage = error.localizedDescription

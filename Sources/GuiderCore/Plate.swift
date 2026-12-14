@@ -67,28 +67,43 @@ public struct PlacedModel: Identifiable, Sendable {
 }
 
 public enum PlateCheck {
-    /// Where a copy of `model` can go beside it, on the bed and clear of
-    /// `others` by `gap` mm: right, left, behind or in front, in that order.
-    /// Nil when none of those is free.
-    public static func spotBeside(_ model: PlacedModel, among others: [PlacedModel], gap: Float = 5) -> SIMD2<Float>? {
+    /// The free position nearest `near` for a model of `model`'s footprint: on
+    /// the bed and at least `gap` mm from every model in `others` (footprints
+    /// compared as rectangles). Searches the whole bed in 1 mm steps; nil when
+    /// the bed has no room. Ties go to the right, then behind.
+    public static func freeSpot(for model: PlacedModel, near: SIMD2<Float>, among others: [PlacedModel],
+                                gap: Float = 5) -> SIMD2<Float>? {
         let b = model.placedBounds
-        let size = SIMD2(b.size.x, b.size.y)
-        let step = size + gap
+        let half = SIMD2(b.size.x, b.size.y) / 2
+        let halfBed = SIMD2(GuiderII.bedWidth, GuiderII.bedDepth) / 2
+        let lo = -halfBed + half, hi = halfBed - half
+        guard lo.x <= hi.x, lo.y <= hi.y else { return nil }
+        // Footprints grown by the gap, so a spot is free when its own rectangle misses them all.
         let taken = others.map { o -> (SIMD2<Float>, SIMD2<Float>) in
             let ob = o.placedBounds
-            return (SIMD2(ob.min.x, ob.min.y), SIMD2(ob.max.x, ob.max.y))
+            return (SIMD2(ob.min.x, ob.min.y) - gap, SIMD2(ob.max.x, ob.max.y) + gap)
         }
-        let halfBed = SIMD2(GuiderII.bedWidth, GuiderII.bedDepth) / 2
-        for offset in [SIMD2(step.x, 0), SIMD2(-step.x, 0), SIMD2(0, step.y), SIMD2(0, -step.y)] {
-            let p = model.position + offset
-            let lo = p - size / 2, hi = p + size / 2
-            guard lo.x >= -halfBed.x, lo.y >= -halfBed.y, hi.x <= halfBed.x, hi.y <= halfBed.y else { continue }
-            let clear = taken.allSatisfy { t in
-                hi.x + gap <= t.0.x || lo.x - gap >= t.1.x || hi.y + gap <= t.0.y || lo.y - gap >= t.1.y
+        func isFree(_ p: SIMD2<Float>) -> Bool {
+            let a = p - half, z = p + half
+            return taken.allSatisfy { z.x <= $0.0.x || a.x >= $0.1.x || z.y <= $0.0.y || a.y >= $0.1.y }
+        }
+        // Whole-millimetre offsets from `near`, clamped to where the model fits on the bed.
+        let start = SIMD2(near.x.rounded(), near.y.rounded())
+        var candidates = [(d: Float, p: SIMD2<Float>)]()
+        let xs = Int((lo.x - start.x).rounded(.up))...Int((hi.x - start.x).rounded(.down))
+        let ys = Int((lo.y - start.y).rounded(.up))...Int((hi.y - start.y).rounded(.down))
+        guard !xs.isEmpty, !ys.isEmpty else { return nil }
+        candidates.reserveCapacity(xs.count * ys.count)
+        for dx in xs {
+            for dy in ys {
+                let o = SIMD2(Float(dx), Float(dy))
+                candidates.append((simd_length_squared(o), start + o))
             }
-            if clear { return SIMD2(p.x.rounded(), p.y.rounded()) }
         }
-        return nil
+        candidates.sort { a, b in
+            a.d != b.d ? a.d < b.d : (a.p.x != b.p.x ? a.p.x > b.p.x : a.p.y > b.p.y)
+        }
+        return candidates.first { isFree($0.p) }?.p
     }
 
     /// Problems that stop a model printing on the Guider II, or an empty list.

@@ -48,7 +48,7 @@ swift scripts/make-icon.swift     # redraw Resources/AppIcon.icns
 - **Add models:** ⌘O, or drop STL, OBJ or 3MF files on the window.
 - **View (as FlashPrint):** drag empty space to pan, right-drag to rotate (or
   ⌥-drag on a trackpad), and scroll or pinch to zoom. Reset View is ⌘0.
-- **Move:** drag a model. **Duplicate** (⌘D) puts a copy beside the selected one.
+- **Move:** drag a model. **Duplicate** (⌘D) puts a copy in the nearest free space on the bed; added files go in the free space nearest the centre.
 - **Lay flat:** choose Lay Flat (⌥⌘F), then click the face that should sit on the bed.
 - **Rotate:** turn 90° about X, Y or Z (⌘1, ⌘2, ⌘3); Centre on Bed is ⌘K. Scale from the side panel.
 - **Materials:** PLA, PETG, ABS and TPU. Choosing one sets its temperatures and

@@ -395,20 +395,43 @@ final class DuplicateTests: XCTestCase {
         XCTAssertEqual(c.placedBounds.size.y, m.placedBounds.size.y, accuracy: 1e-3)
     }
 
-    func testSpotBesidePrefersRightThenOtherSides() {
+    func testFreeSpotIsNearestClearPlace() {
         let m = PlacedModel(name: "a", mesh: box(20, 10, 5))  // at the centre
-        XCTAssertEqual(PlateCheck.spotBeside(m, among: [m]), SIMD2(25, 0))
+        // Behind (10 + 5 mm away) is nearer than beside (20 + 5 mm).
+        XCTAssertEqual(PlateCheck.freeSpot(for: m, near: m.position, among: [m]), SIMD2(0, 15))
+        var behind = m.duplicated(); behind.position = SIMD2(0, 15)
+        var front = m.duplicated(); front.position = SIMD2(0, -15)
+        // Ties between left and right go right.
+        XCTAssertEqual(PlateCheck.freeSpot(for: m, near: m.position, among: [m, behind, front]), SIMD2(25, 0))
 
-        // Right side taken: goes left.
-        var right = m.duplicated(); right.position = SIMD2(25, 0)
-        XCTAssertEqual(PlateCheck.spotBeside(m, among: [m, right]), SIMD2(-25, 0))
+        // Too big for the bed at all: nil.
+        let huge = PlacedModel(name: "big", mesh: box(300, 20, 5))
+        XCTAssertNil(PlateCheck.freeSpot(for: huge, near: .zero, among: []))
+    }
 
-        // At the bed's right edge: right would overhang, so left.
-        var edge = m; edge.position = SIMD2(GuiderII.bedWidth / 2 - 10, 0)
-        XCTAssertEqual(PlateCheck.spotBeside(edge, among: [edge]), SIMD2(GuiderII.bedWidth / 2 - 35, 0))
-
-        // Too big for any side of a full-width bed: nil.
-        let huge = PlacedModel(name: "big", mesh: box(200, 200, 5))
-        XCTAssertNil(PlateCheck.spotBeside(huge, among: [huge]))
+    /// Duplicating over and over fills the bed and never leaves it (Daniel's
+    /// 14 Dec bug: copies marched off the right-hand edge).
+    func testRepeatedCopiesFillTheBedThenStop() {
+        var models = [PlacedModel(name: "clip", mesh: box(40, 12, 10))]
+        var last = models[0]
+        while let spot = PlateCheck.freeSpot(for: last, near: last.position, among: models) {
+            var copy = last.duplicated()
+            copy.position = spot
+            models.append(copy)
+            last = copy
+            XCTAssertLessThan(models.count, 500)
+        }
+        XCTAssertTrue(PlateCheck.problems(models).isEmpty, "\(PlateCheck.problems(models))")
+        // 40 × 12 mm with 5 mm gaps, in a grid centred on the first: 5 columns
+        // 45 mm apart across 280 mm (a 6th would overhang) and 15 rows 17 mm apart.
+        XCTAssertEqual(models.count, 75)
+        for (i, a) in models.enumerated() {
+            for b in models[(i + 1)...] {
+                let ab = a.placedBounds, bb = b.placedBounds
+                let apart = ab.max.x + 5 <= bb.min.x + 1e-3 || bb.max.x + 5 <= ab.min.x + 1e-3
+                    || ab.max.y + 5 <= bb.min.y + 1e-3 || bb.max.y + 5 <= ab.min.y + 1e-3
+                XCTAssertTrue(apart, "models \(a.position) and \(b.position) are closer than 5 mm")
+            }
+        }
     }
 }

@@ -134,19 +134,24 @@ final class PlateStore: ObservableObject {
         changed()
     }
 
-    /// Centre for a single model; to the right of the others when there are several.
+    /// The free spot nearest the centre of the bed. When there's none, to the
+    /// right of the others, where it shows red as off the bed.
     private func freeSpot(for model: PlacedModel) -> SIMD2<Float> {
         guard !models.isEmpty else { return .zero }
+        if let spot = PlateCheck.freeSpot(for: model, near: .zero, among: models) { return spot }
         let used = models.map(\.placedBounds).reduce(models[0].placedBounds) { $0.union($1) }
-        let width = model.placedBounds.size.x
-        return SIMD2(used.max.x + 5 + width / 2, 0)
+        return SIMD2(used.max.x + 5 + model.placedBounds.size.x / 2, 0)
     }
 
     /// Adds a copy of the selected model beside it and selects the copy.
     func duplicateSelected() {
         guard let i = selectedIndex else { return }
         var copy = models[i].duplicated()
-        copy.position = PlateCheck.spotBeside(models[i], among: models) ?? freeSpot(for: copy)
+        guard let spot = PlateCheck.freeSpot(for: copy, near: models[i].position, among: models) else {
+            errorMessage = "There's no room left on the bed for another \(models[i].name)."
+            return
+        }
+        copy.position = spot
         models.append(copy)
         selectedID = copy.id
         changed()

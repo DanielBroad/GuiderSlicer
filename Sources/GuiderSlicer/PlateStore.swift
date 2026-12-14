@@ -18,7 +18,8 @@ final class PlateStore: ObservableObject {
     @Published private(set) var revision = 0
 
     struct SliceSummary {
-        var file: URL
+        /// "Saved Part.gx", "Printing Part.gx", …
+        var done: String
         var seconds: Int
         var grams: Double
         var metres: Double
@@ -144,15 +145,43 @@ final class PlateStore: ObservableObject {
 
     // MARK: Slicing
 
-    func sliceAndSave() {
-        guard !models.isEmpty else { return }
+    /// Checks the plate, then slices it. Nil after showing an error.
+    private func slicePlate() async -> SliceOutput? {
+        let mesh = PlateCheck.mergedMesh(models)
+        let thumbnail = ThumbnailRenderer.bmp(for: mesh)
+        let settings = self.settings
+        isSlicing = true
+        defer { isSlicing = false }
+        do {
+            return try await Slicer.slice(mesh: mesh, settings: settings, thumbnailBMP: thumbnail)
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    private var plateName: String { models.count == 1 ? models[0].name : "Plate" }
+
+    private var plateReady: Bool {
+        guard !models.isEmpty, !isSlicing, sendProgress == nil else { return false }
         if let p = problems.first {
             errorMessage = p
-            return
+            return false
         }
+        return true
+    }
+
+    private func summary(_ out: SliceOutput, done: String) -> SliceSummary {
+        SliceSummary(done: done, seconds: out.printSeconds,
+                     grams: out.filamentGrams(density: settings.material.density),
+                     metres: out.filamentMM / 1000, layers: out.layerCount, warnings: out.warnings)
+    }
+
+    func sliceAndSave() {
+        guard plateReady else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "gx") ?? .data]
-        panel.nameFieldStringValue = (models.count == 1 ? models[0].name : "Plate") + ".gx"
+        panel.nameFieldStringValue = plateName + ".gx"
         panel.message = "Save the print file for the Guider II"
         if let folder = UserDefaults.standard.string(forKey: Self.lastFolderKey) {
             panel.directoryURL = URL(fileURLWithPath: folder)
@@ -163,19 +192,73 @@ final class PlateStore: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         UserDefaults.standard.set(url.deletingLastPathComponent().path, forKey: Self.lastFolderKey)
 
-        let mesh = PlateCheck.mergedMesh(models)
-        let thumbnail = ThumbnailRenderer.bmp(for: mesh)
-        let settings = self.settings
+        Task {
+            guard let out = await slicePlate() else { return }
+            do {
+                try out.gx.write(to: url, options: .atomic)
+                lastSlice = summary(out, done: "Saved \(url.lastPathComponent)")
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    // MARK: Printer
+
+    /// Upload progress, 0…1, while a file is going to the printer.
+    @Published var sendProgress: Double?
+
+    var printerHost: String {
+        get { UserDefaults.standard.string(forKey: FlashForgePrinter.hostKey) ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: FlashForgePrinter.hostKey) }
+    }
+
+    /// Slices, asks whether to start printing, then sends the file over Wi-Fi.
+    func sliceAndSend() {
+        guard plateReady else { return }
+        let name = plateName + ".gx"
         isSlicing = true
         Task {
-            defer { isSlicing = false }
             do {
-                let out = try await Slicer.slice(mesh: mesh, settings: settings, thumbnailBMP: thumbnail)
-                try out.gx.write(to: url, options: .atomic)
-                lastSlice = SliceSummary(file: url, seconds: out.printSeconds,
-                                         grams: out.filamentGrams(density: settings.material.density),
-                                         metres: out.filamentMM / 1000, layers: out.layerCount, warnings: out.warnings)
+                // Find the printer and check it's free before spending time slicing.
+                if printerHost.isEmpty {
+                    let found = await FlashForgePrinter.discover()
+                    guard found.count == 1 else {
+                        isSlicing = false
+                        errorMessage = found.isEmpty
+                            ? "No printer found on the network. Check the Guider II is switched on and connected to Wi-Fi, or type its address in Settings (⌘,)."
+                            : "Found several printers. Choose one in Settings (⌘,)."
+                        return
+                    }
+                    printerHost = found[0].host
+                }
+                let host = printerHost
+                let status = try await FlashForgePrinter.status(host: host)
+                guard status.isReady else { throw PrinterError.busy(status.summary) }
+                isSlicing = false
+
+                guard let out = await slicePlate() else { return }
+                let s = summary(out, done: "")
+                let alert = NSAlert()
+                alert.messageText = "Send \(FlashForgePrinter.safeFileName(name)) to the Guider II?"
+                alert.informativeText = "\(StatusBar.duration(s.seconds)), \(String(format: "%.1f m (%.0f g)", s.metres, s.grams)) of \(settings.material.rawValue), nozzle \(settings.nozzleTemp) °C, bed \(settings.bedTemp) °C.\n\nMake sure the bed is clear before printing."
+                alert.addButton(withTitle: "Send and Print")
+                alert.addButton(withTitle: "Send Only")
+                alert.addButton(withTitle: "Cancel")
+                let answer = alert.runModal()
+                guard answer != .alertThirdButtonReturn else { return }
+                let startPrint = answer == .alertFirstButtonReturn
+
+                sendProgress = 0
+                defer { sendProgress = nil }
+                try await FlashForgePrinter.send(out.gx, as: name, to: host, startPrint: startPrint) { p in
+                    Task { @MainActor in
+                        if self.sendProgress != nil { self.sendProgress = p }
+                    }
+                }
+                lastSlice = summary(out, done: startPrint ? "Printing \(name)" : "Sent \(name) to the printer")
             } catch {
+                isSlicing = false
                 errorMessage = error.localizedDescription
             }
         }

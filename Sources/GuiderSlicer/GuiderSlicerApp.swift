@@ -24,7 +24,12 @@ struct GuiderSlicerApp: App {
             CommandGroup(replacing: .saveItem) {
                 Button("Slice and Save…") { store.sliceAndSave() }
                     .keyboardShortcut("e")
-                    .disabled(store.models.isEmpty || store.isSlicing)
+                    .disabled(store.models.isEmpty || store.isSlicing || store.sendProgress != nil)
+            }
+            CommandGroup(replacing: .printItem) {
+                Button("Slice and Send to Printer…") { store.sliceAndSend() }
+                    .keyboardShortcut("p")
+                    .disabled(store.models.isEmpty || store.isSlicing || store.sendProgress != nil)
             }
             CommandMenu("Model") {
                 Button("Remove") { store.removeSelected() }
@@ -104,9 +109,76 @@ struct PreferencesView: View {
             } header: {
                 Text("Slicing engine")
             }
+            PrinterSection()
         }
         .formStyle(.grouped)
         .frame(width: 480)
         .padding()
+    }
+}
+
+/// The printer's network address, with a search and a connection test.
+private struct PrinterSection: View {
+    @AppStorage(FlashForgePrinter.hostKey) private var host = ""
+    @State private var found: [DiscoveredPrinter] = []
+    @State private var message = ""
+    @State private var messageIsError = false
+    @State private var working = false
+
+    var body: some View {
+        Section {
+            HStack {
+                TextField("Address", text: $host, prompt: Text("Found automatically"))
+                Button("Find") { find() }.disabled(working)
+                Button("Test") { test() }.disabled(working || host.isEmpty)
+            }
+            if found.count > 1 {
+                Picker("Printer", selection: $host) {
+                    ForEach(found) { Text("\($0.name) (\($0.host))").tag($0.host) }
+                }
+            }
+            if working {
+                ProgressView().controlSize(.small)
+            } else if !message.isEmpty {
+                Text(message).font(.caption).foregroundStyle(messageIsError ? .red : .secondary)
+            }
+        } header: {
+            Text("Printer")
+        } footer: {
+            Text("The Guider II's IP address on your network, as its network settings screen shows it. Leave it empty to find the printer when you first print.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func find() {
+        working = true
+        Task {
+            found = await FlashForgePrinter.discover()
+            working = false
+            if let first = found.first {
+                if !found.contains(where: { $0.host == host }) { host = first.host }
+                message = found.count == 1 ? "Found \(first.name) at \(first.host)" : "Found \(found.count) printers"
+                messageIsError = false
+            } else {
+                message = "No printer answered. Check it's on and connected to the same network."
+                messageIsError = true
+            }
+        }
+    }
+
+    private func test() {
+        working = true
+        Task {
+            defer { working = false }
+            do {
+                let info = try await FlashForgePrinter.info(host: host)
+                let status = try await FlashForgePrinter.status(host: host)
+                message = "\(info.name), firmware \(info.firmware): \(status.summary)"
+                messageIsError = false
+            } catch {
+                message = error.localizedDescription
+                messageIsError = true
+            }
+        }
     }
 }

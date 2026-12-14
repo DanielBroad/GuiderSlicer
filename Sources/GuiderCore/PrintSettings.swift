@@ -79,7 +79,7 @@ public enum SupportMode: String, CaseIterable, Codable, Identifiable, Sendable {
 }
 
 public enum Adhesion: String, CaseIterable, Codable, Identifiable, Sendable {
-    case skirt = "None (skirt)"
+    case none = "None"
     case brim = "Brim"
     case raft = "Raft"
 
@@ -100,7 +100,9 @@ public struct PrintSettings: Codable, Equatable, Sendable {
     public var infillPercent: Int = 15
     public var shells: Int = 2
     public var supports: SupportMode = .none
-    public var adhesion: Adhesion = .skirt
+    public var adhesion: Adhesion = .none
+    /// An outline round the models on the first layer, to prime the nozzle.
+    public var skirt: Bool = true
     public var nozzleTemp: Int = Material.pla.defaultNozzleTemp
     public var bedTemp: Int = Material.pla.defaultBedTemp
     /// Print speed for infill, mm/s; walls run slower (see GuiderProfile).
@@ -109,6 +111,34 @@ public struct PrintSettings: Codable, Equatable, Sendable {
     public var zOffset: Double = 0
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case material, quality, infillPercent, shells, supports, adhesion, skirt
+        case nozzleTemp, bedTemp, printSpeed, zOffset
+    }
+
+    /// Missing or unknown values fall back to the defaults, so settings saved
+    /// by an older version still load.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = PrintSettings()
+        func value<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
+            (try? c.decodeIfPresent(T.self, forKey: key)) ?? fallback
+        }
+        material = value(.material, d.material)
+        quality = value(.quality, d.quality)
+        infillPercent = value(.infillPercent, d.infillPercent)
+        shells = value(.shells, d.shells)
+        supports = value(.supports, d.supports)
+        // Older versions stored "None (skirt)" here: it fails to decode, so it
+        // becomes .none with the skirt on, which is what it meant.
+        adhesion = value(.adhesion, d.adhesion)
+        skirt = value(.skirt, d.skirt)
+        nozzleTemp = value(.nozzleTemp, d.nozzleTemp)
+        bedTemp = value(.bedTemp, d.bedTemp)
+        printSpeed = value(.printSpeed, d.printSpeed)
+        zOffset = value(.zOffset, d.zOffset)
+    }
 
     public static let nozzleTempRange = 170...240  // Guider II hot end maximum is 240 °C
     public static let bedTempRange = 0...110

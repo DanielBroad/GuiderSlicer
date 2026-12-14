@@ -55,6 +55,8 @@ struct SettingsPanel: View {
                 Picker("Bed adhesion", selection: $store.settings.adhesion) {
                     ForEach(Adhesion.allCases) { Text($0.rawValue).tag($0) }
                 }
+                Toggle("Skirt", isOn: $store.settings.skirt)
+                    .help("Print an outline round the models first, to get the filament flowing")
             }
 
             Section("More") {

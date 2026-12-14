@@ -26,11 +26,18 @@ removes the Rosetta support it needs.
 - **`.gx` container:** `GXWriter.swift` writes the 58-byte header, the 80 × 60
   BMP preview the printer shows, then the G-code. The header is checked byte for
   byte against a FlashPrint 5 file in the tests.
+- **Wi-Fi:** `FlashForgePrinter.swift` speaks FlashPrint's network protocol:
+  discovery by a multicast probe to `225.0.0.9:19000`, then `~M…` commands on
+  TCP port 8899 (`M601` take control, `M119`/`M27`/`M105` status, `M28` upload in
+  4096-byte packets with a CRC-32 header, `M29` save, `M661` file list, `M23`
+  print, `M602` release). It refuses to send while the printer is printing.
 
 ## Build
 
 ```bash
 swift test
+GUIDER_PRINTER_HOST=192.168.86.37 swift test --filter LivePrinterTests  # read-only checks against the printer
+swift scripts/make-icon.swift     # redraw Resources/AppIcon.icns
 ./scripts/build-app.sh            # build/GuiderSlicer.app
 ./scripts/build-app.sh --install  # and copy it to /Applications
 ```
@@ -41,13 +48,16 @@ swift test
 - **Move:** drag a model. Drag empty space to orbit the view, and scroll to zoom.
 - **Lay flat:** choose Lay Flat (⌥⌘F), then click the face that should sit on the bed.
 - **Rotate:** turn 90° about X, Y or Z (⌘1, ⌘2, ⌘3); Centre on Bed is ⌘K. Scale from the side panel.
-- **Slice and Save:** ⌘E writes the `.gx`. Copy it to a USB stick for the printer.
+- **Bed adhesion:** None, Brim or Raft; the skirt is a separate switch.
+- **Print:** ⌘P slices, asks whether to start printing, and sends the file over
+  Wi-Fi. The printer is found automatically the first time; its address is in
+  Settings (⌘,), with Find and Test buttons.
+- **Slice and Save:** ⌘E writes the `.gx`, for a USB stick.
 
 Models turn red when they overhang the bed or are too tall.
 
 ## Not yet
 
-- Sending the file to the printer over Wi-Fi.
 - A layer-by-layer preview of the sliced file.
 - The `.gx` material code for PETG. It is unknown, so PETG prints are labelled
   PLA on the printer's screen.

@@ -267,6 +267,33 @@ final class ProfileTests: XCTestCase {
         XCTAssertFalse(ini.contains("\n\n"))
     }
 
+    func testSkirtIsSeparateFromAdhesion() {
+        var s = PrintSettings()
+        XCTAssertEqual(value("skirts", in: GuiderProfile.ini(for: s)), "1")
+        s.skirt = false
+        var ini = GuiderProfile.ini(for: s)
+        XCTAssertEqual(value("skirts", in: ini), "0")
+        XCTAssertEqual(value("brim_width", in: ini), "0")
+        XCTAssertEqual(value("raft_layers", in: ini), "0")
+        s.adhesion = .raft
+        s.skirt = true
+        ini = GuiderProfile.ini(for: s)
+        XCTAssertEqual(value("skirts", in: ini), "1")
+        XCTAssertEqual(value("raft_layers", in: ini), "3")
+    }
+
+    func testOldSavedSettingsStillLoad() throws {
+        let json = #"{"material":"ABS","quality":"Fine","infillPercent":40,"shells":3,"supports":"None","adhesion":"None (skirt)","nozzleTemp":235,"bedTemp":100,"printSpeed":60,"zOffset":0.05}"#
+        let s = try JSONDecoder().decode(PrintSettings.self, from: Data(json.utf8))
+        XCTAssertEqual(s.material, .abs)
+        XCTAssertEqual(s.infillPercent, 40)
+        XCTAssertEqual(s.nozzleTemp, 235)
+        XCTAssertEqual(s.adhesion, .none)
+        XCTAssertTrue(s.skirt)
+        let again = try JSONDecoder().decode(PrintSettings.self, from: JSONEncoder().encode(s))
+        XCTAssertEqual(again, s)
+    }
+
     func testMaterialChangeResetsTemperatures() {
         var s = PrintSettings()
         s.nozzleTemp = 199

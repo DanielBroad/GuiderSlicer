@@ -160,7 +160,7 @@ public enum GuiderProfile {
             ("dont_support_bridges", "1"),
 
             // Adhesion
-            ("skirts", s.adhesion == .raft ? "0" : "1"),
+            ("skirts", s.skirt ? "1" : "0"),
             ("skirt_distance", "3"),
             ("skirt_height", "1"),
             ("min_skirt_length", "100"),

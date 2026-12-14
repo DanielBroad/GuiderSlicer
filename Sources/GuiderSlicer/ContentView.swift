@@ -79,16 +79,17 @@ struct ContentView: View {
             Button { store.removeSelected() } label: { Label("Remove", systemImage: "trash") }
                 .help("Remove the selected model (⌫)").disabled(none)
         }
-        ToolbarItem(placement: .primaryAction) {
-            Button { store.sliceAndSave() } label: {
-                if store.isSlicing {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Label("Slice", systemImage: "square.and.arrow.down")
-                }
+        ToolbarItemGroup(placement: .primaryAction) {
+            let busy = store.models.isEmpty || store.isSlicing || store.sendProgress != nil
+            if store.isSlicing {
+                ProgressView().controlSize(.small)
             }
-            .help("Slice and save a .gx file for the Guider II (⌘E)")
-            .disabled(store.models.isEmpty || store.isSlicing)
+            Button { store.sliceAndSave() } label: { Label("Save", systemImage: "square.and.arrow.down") }
+                .help("Slice and save a .gx file for the Guider II (⌘E)")
+                .disabled(busy)
+            Button { store.sliceAndSend() } label: { Label("Print", systemImage: "printer") }
+                .help("Slice and send to the Guider II over Wi-Fi (⌘P)")
+                .disabled(busy)
         }
     }
 
@@ -118,8 +119,11 @@ struct StatusBar: View {
             Spacer()
             if let p = store.problems.first {
                 Label(p, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).lineLimit(1)
+            } else if let p = store.sendProgress {
+                Text("Sending to printer…")
+                ProgressView(value: p).frame(width: 140)
             } else if let s = store.lastSlice {
-                Label("Saved \(s.file.lastPathComponent): \(Self.duration(s.seconds)), \(String(format: "%.1f m · %.0f g", s.metres, s.grams))",
+                Label("\(s.done): \(Self.duration(s.seconds)), \(String(format: "%.1f m · %.0f g", s.metres, s.grams))",
                       systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green)
                     .lineLimit(1)

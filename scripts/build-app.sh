@@ -31,6 +31,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSLocalNetworkUsageDescription</key><string>GuiderSlicer finds your FlashForge printer on the network and sends print files to it.</string>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>

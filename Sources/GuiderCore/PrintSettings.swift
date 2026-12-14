@@ -13,13 +13,13 @@ public enum Material: String, CaseIterable, Codable, Identifiable, Sendable {
         case .pla: return 210
         case .petg: return 240
         case .abs: return 230
-        case .tpu: return 230  // Daniel's FlashPrint 5 TPU profile (Flashforge TPU 95A)
+        case .tpu: return 230  // FlashPrint 5's TPU profile (Flashforge TPU 95A)
         }
     }
 
     public var defaultBedTemp: Int {
         switch self {
-        case .pla: return 40   // FlashPrint 5's Guider II PLA default, per Daniel's 2024 files
+        case .pla: return 40   // FlashPrint 5's Guider II PLA default, as in FlashPrint 5 files from 2024
         case .petg: return 70
         case .abs: return 105
         case .tpu: return 50

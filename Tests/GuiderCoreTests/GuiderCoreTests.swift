@@ -267,7 +267,7 @@ final class ProfileTests: XCTestCase {
         XCTAssertFalse(ini.contains("\n\n"))
     }
 
-    func testTPUUsesDanielsFlashPrintProfile() {
+    func testTPUUsesTheFlashPrintProfile() {
         var s = PrintSettings()
         s.material = .tpu
         XCTAssertEqual(s.nozzleTemp, 230)
@@ -409,7 +409,7 @@ final class DuplicateTests: XCTestCase {
         XCTAssertNil(PlateCheck.freeSpot(for: huge, near: .zero, among: []))
     }
 
-    /// Duplicating over and over fills the bed and never leaves it (Daniel's
+    /// Duplicating over and over fills the bed and never leaves it (a user's
     /// 14 Dec bug: copies marched off the right-hand edge).
     func testRepeatedCopiesFillTheBedThenStop() {
         var models = [PlacedModel(name: "clip", mesh: box(40, 12, 10))]

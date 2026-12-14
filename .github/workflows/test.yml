@@ -1,0 +1,17 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      # PrusaSlicer isn't installed here, so the end-to-end slicing tests skip;
+      # the printer tests skip without GUIDER_PRINTER_HOST.
+      - run: swift build
+      - run: swift test
+      - run: ./scripts/build-app.sh

@@ -10,7 +10,7 @@ final class PrinterTests: XCTestCase {
         XCTAssertEqual(FlashForgePrinter.safeFileName(""), "GuiderSlicer.gx")
     }
 
-    /// Replies captured from Daniel's Guider II (firmware V1.5.5) while it was printing.
+    /// Replies captured from a Guider II (firmware V1.5.5) while it was printing.
     func testParseRealReplies() {
         let info = FlashForgePrinter.parseInfo("CMD M115 Received.\r\nMachine Type: Flashforge GuiderII \r\nMachine Name: Guider II\r\nFirmware: V1.5.5.167 g24 20240619\r\nSN: SN: SNFFGB000000\r\nX: 280 Y: 250 Z: 300\r\nTool Count:1\r\nok\r\n")
         XCTAssertEqual(info.name, "Guider II")

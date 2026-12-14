@@ -190,7 +190,7 @@ public enum GuiderProfile {
 
         init(_ m: Material) {
             if m == .tpu {
-                // Daniel's FlashPrint 5 profile, "Flashforge-TPU 95A-1":
+                // A FlashPrint 5 profile, "Flashforge-TPU 95A-1":
                 // 1.6 mm retraction with a 0.2 mm Z-hop, 98% flow, walls and
                 // solid infill at 70% of the base speed, first layer at 10 mm/s.
                 retractLength = 1.6

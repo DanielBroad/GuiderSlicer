@@ -267,6 +267,29 @@ final class ProfileTests: XCTestCase {
         XCTAssertFalse(ini.contains("\n\n"))
     }
 
+    func testTPUUsesDanielsFlashPrintProfile() {
+        var s = PrintSettings()
+        s.material = .tpu
+        XCTAssertEqual(s.nozzleTemp, 230)
+        XCTAssertEqual(s.bedTemp, 50)
+        XCTAssertEqual(s.printSpeed, 20)
+        let ini = GuiderProfile.ini(for: s)
+        XCTAssertEqual(value("retract_length", in: ini), "1.6")
+        XCTAssertEqual(value("retract_lift", in: ini), "0.2")
+        XCTAssertEqual(value("extrusion_multiplier", in: ini), "0.98")
+        XCTAssertEqual(value("infill_speed", in: ini), "20")
+        XCTAssertEqual(value("external_perimeter_speed", in: ini), "14")
+        XCTAssertEqual(value("first_layer_speed", in: ini), "10")
+        XCTAssertEqual(value("travel_speed", in: ini), "70")
+        XCTAssertEqual(value("max_fan_speed", in: ini), "100")
+        XCTAssertEqual(GXWriter.Header(settings: s, printSeconds: 1, filamentMM: 1).materialCode, 4)
+
+        // Back to PLA restores its speed and the usual retraction.
+        s.material = .pla
+        XCTAssertEqual(s.printSpeed, 80)
+        XCTAssertEqual(value("retract_lift", in: GuiderProfile.ini(for: s)), "0")
+    }
+
     func testSkirtIsSeparateFromAdhesion() {
         var s = PrintSettings()
         XCTAssertEqual(value("skirts", in: GuiderProfile.ini(for: s)), "1")

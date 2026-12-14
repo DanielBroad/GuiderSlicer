@@ -94,4 +94,34 @@ final class EndToEndTests: XCTestCase {
         XCTAssertTrue(gcode.contains(" M104 S230 T0\n"))
         XCTAssertFalse(gcode.contains(" M106\n"), "ABS prints with the fan off")
     }
+
+    func testTPU() async throws {
+        var s = PrintSettings()
+        s.material = .tpu
+        let (out, gcode) = try await slice(PlacedModel(name: "cube", mesh: cube(15)), s, name: "cube-tpu")
+        XCTAssertEqual(out.warnings, [])
+        XCTAssertTrue(gcode.contains(" M140 S50 T0\n"))
+        XCTAssertTrue(gcode.contains(" M104 S230 T0\n"))
+        XCTAssertTrue(gcode.contains(" M106\n"), "TPU prints with the fan on")
+        XCTAssertEqual(GXWriter.parseHeader(out.gx)?.header.materialCode, 4)
+        // Nothing printed faster than 20 mm/s (F1200), where PLA goes faster; travel is 70 mm/s.
+        XCTAssertEqual(maxPrintFeed(gcode), 1200)
+        XCTAssertTrue(gcode.contains("F4200"))
+        let (_, plaGcode) = try await slice(PlacedModel(name: "cube", mesh: cube(15)), PrintSettings(), name: "cube-pla15")
+        XCTAssertGreaterThan(maxPrintFeed(plaGcode), 1200)
+    }
+
+    /// The fastest feed rate (mm/min) of any move that extrudes.
+    func maxPrintFeed(_ gcode: String) -> Double {
+        var f = 0.0, top = 0.0
+        for line in gcode.split(separator: "\n") {
+            let words = line.split(separator: " ").dropFirst()  // the N line number
+            guard words.first == "G1" else { continue }
+            if let fw = words.first(where: { $0.hasPrefix("F") }), let v = Double(fw.dropFirst()) { f = v }
+            if words.contains(where: { $0.hasPrefix("E") }) && words.contains(where: { $0.hasPrefix("X") || $0.hasPrefix("Y") }) {
+                top = max(top, f)
+            }
+        }
+        return top
+    }
 }

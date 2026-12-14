@@ -4,6 +4,7 @@ public enum Material: String, CaseIterable, Codable, Identifiable, Sendable {
     case pla = "PLA"
     case petg = "PETG"
     case abs = "ABS"
+    case tpu = "TPU"
 
     public var id: String { rawValue }
 
@@ -12,6 +13,7 @@ public enum Material: String, CaseIterable, Codable, Identifiable, Sendable {
         case .pla: return 210
         case .petg: return 240
         case .abs: return 230
+        case .tpu: return 230  // Daniel's FlashPrint 5 TPU profile (Flashforge TPU 95A)
         }
     }
 
@@ -20,6 +22,7 @@ public enum Material: String, CaseIterable, Codable, Identifiable, Sendable {
         case .pla: return 40   // FlashPrint 5's Guider II PLA default, per Daniel's 2024 files
         case .petg: return 70
         case .abs: return 105
+        case .tpu: return 50
         }
     }
 
@@ -29,16 +32,27 @@ public enum Material: String, CaseIterable, Codable, Identifiable, Sendable {
         case .pla: return 100
         case .petg: return 50
         case .abs: return 0
+        case .tpu: return 100
+        }
+    }
+
+    /// Infill print speed in mm/s. TPU is flexible and buckles in the
+    /// extruder if pushed fast: FlashPrint's TPU profile uses 20 mm/s.
+    public var defaultSpeed: Int {
+        switch self {
+        case .tpu: return 20
+        case .pla, .petg, .abs: return 80
         }
     }
 
     /// Material byte in the .gx header. FlashPrint writes 0 for ABS and 1 for
-    /// PLA. Its code for PETG is unknown, so PETG uses PLA's; the printer
-    /// only shows it on screen.
+    /// PLA, and its profiles give TPU material ID 4. Its code for PETG is
+    /// unknown, so PETG uses PLA's; the printer only shows it on screen.
     var gxCode: UInt8 {
         switch self {
         case .abs: return 0
         case .pla, .petg: return 1
+        case .tpu: return 4
         }
     }
 
@@ -48,6 +62,7 @@ public enum Material: String, CaseIterable, Codable, Identifiable, Sendable {
         case .pla: return 1.24
         case .petg: return 1.27
         case .abs: return 1.04
+        case .tpu: return 1.12
         }
     }
 }
@@ -93,6 +108,7 @@ public struct PrintSettings: Codable, Equatable, Sendable {
             if material != oldValue {
                 nozzleTemp = material.defaultNozzleTemp
                 bedTemp = material.defaultBedTemp
+                printSpeed = material.defaultSpeed
             }
         }
     }
@@ -142,6 +158,6 @@ public struct PrintSettings: Codable, Equatable, Sendable {
 
     public static let nozzleTempRange = 170...240  // Guider II hot end maximum is 240 °C
     public static let bedTempRange = 0...110
-    public static let speedRange = 20...120
+    public static let speedRange = 10...120
     public static let zOffsetRange = -0.5...0.5
 }

@@ -55,6 +55,7 @@ public enum GuiderProfile {
         let fan = s.material.fanPercent
         let infill = max(0, min(100, s.infillPercent))
         let speed = Double(max(PrintSettings.speedRange.lowerBound, min(PrintSettings.speedRange.upperBound, s.printSpeed)))
+        let t = MaterialTuning(s.material)
 
         var c: [(String, String)] = [
             // Machine
@@ -91,21 +92,21 @@ public enum GuiderProfile {
             ("toolchange_gcode", ""),
 
             // Retraction and travel (FlashPrint's values)
-            ("retract_length", fmt(GuiderII.retractLength)),
+            ("retract_length", fmt(t.retractLength)),
             ("retract_speed", fmt(GuiderII.retractSpeed)),
             ("deretract_speed", fmt(GuiderII.retractSpeed)),
-            ("retract_lift", "0"),
+            ("retract_lift", fmt(t.zHop)),
             ("retract_before_travel", "2"),
             ("retract_layer_change", "1"),
             ("wipe", "0"),
-            ("travel_speed", fmt(GuiderII.travelSpeed)),
+            ("travel_speed", fmt(t.travelSpeed)),
             ("travel_speed_z", "7"),
 
             // Filament
             ("filament_diameter", "1.75"),
             ("filament_density", fmt(s.material.density)),
             ("filament_type", s.material.rawValue),
-            ("extrusion_multiplier", "1"),
+            ("extrusion_multiplier", fmt(t.flow)),
             ("temperature", "\(s.nozzleTemp)"),
             ("first_layer_temperature", "\(s.nozzleTemp)"),
             ("bed_temperature", "\(s.bedTemp)"),
@@ -117,7 +118,7 @@ public enum GuiderProfile {
             ("bridge_fan_speed", "\(fan)"),
             ("disable_fan_first_layers", "1"),
             ("slowdown_below_layer_time", "8"),
-            ("min_print_speed", "10"),
+            ("min_print_speed", fmt(t.minSpeed)),
 
             // Layers and walls
             ("layer_height", fmt(layer)),
@@ -136,17 +137,17 @@ public enum GuiderProfile {
             ("complete_objects", "0"),
 
             // Speeds, mm/s
-            ("perimeter_speed", fmt(speed * 0.75)),
-            ("external_perimeter_speed", fmt(speed * 0.5)),
+            ("perimeter_speed", fmt(speed * t.innerWallRatio)),
+            ("external_perimeter_speed", fmt(speed * t.outerWallRatio)),
             ("infill_speed", fmt(speed)),
-            ("solid_infill_speed", fmt(speed * 0.75)),
-            ("top_solid_infill_speed", fmt(speed * 0.5)),
+            ("solid_infill_speed", fmt(speed * t.solidInfillRatio)),
+            ("top_solid_infill_speed", fmt(speed * t.topSurfaceRatio)),
             ("support_material_speed", fmt(speed * 0.75)),
             ("support_material_interface_speed", "100%"),
-            ("bridge_speed", "30"),
-            ("gap_fill_speed", "30"),
-            ("small_perimeter_speed", "20"),
-            ("first_layer_speed", "15"),
+            ("bridge_speed", fmt(min(30, speed * 0.8))),
+            ("gap_fill_speed", fmt(min(30, speed * 0.7))),
+            ("small_perimeter_speed", fmt(min(20, speed * t.outerWallRatio))),
+            ("first_layer_speed", fmt(t.firstLayerSpeed)),
             ("first_layer_speed_over_raft", "20"),
 
             // Supports
@@ -172,6 +173,38 @@ public enum GuiderProfile {
         c.sort { $0.0 < $1.0 }
         return "# GuiderSlicer profile for the FlashForge Guider II\n"
             + c.map { "\($0.0) = \($0.1)" }.joined(separator: "\n") + "\n"
+    }
+
+    /// What changes with the material, beyond temperatures and fan.
+    struct MaterialTuning {
+        var retractLength = GuiderII.retractLength
+        var zHop = 0.0
+        var travelSpeed = GuiderII.travelSpeed
+        var flow = 1.0
+        var minSpeed = 10.0
+        var firstLayerSpeed = 15.0
+        var innerWallRatio = 0.75
+        var outerWallRatio = 0.5
+        var solidInfillRatio = 0.75
+        var topSurfaceRatio = 0.5
+
+        init(_ m: Material) {
+            if m == .tpu {
+                // Daniel's FlashPrint 5 profile, "Flashforge-TPU 95A-1":
+                // 1.6 mm retraction with a 0.2 mm Z-hop, 98% flow, walls and
+                // solid infill at 70% of the base speed, first layer at 10 mm/s.
+                retractLength = 1.6
+                zHop = 0.2
+                travelSpeed = 70
+                flow = 0.98
+                minSpeed = 5
+                firstLayerSpeed = 10
+                innerWallRatio = 0.7
+                outerWallRatio = 0.7
+                solidInfillRatio = 0.7
+                topSurfaceRatio = 0.7
+            }
+        }
     }
 
     static func fmt(_ v: Double) -> String {

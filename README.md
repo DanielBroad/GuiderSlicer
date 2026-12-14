@@ -50,6 +50,10 @@ swift scripts/make-icon.swift     # redraw Resources/AppIcon.icns
 - **Move:** drag a model.
 - **Lay flat:** choose Lay Flat (⌥⌘F), then click the face that should sit on the bed.
 - **Rotate:** turn 90° about X, Y or Z (⌘1, ⌘2, ⌘3); Centre on Bed is ⌘K. Scale from the side panel.
+- **Materials:** PLA, PETG, ABS and TPU. Choosing one sets its temperatures and
+  speed. TPU follows Daniel's FlashPrint 5 profile (Flashforge TPU 95A): 230 °C
+  nozzle, 50 °C bed, 20 mm/s with walls at 70%, 10 mm/s first layer, 1.6 mm
+  retraction with a 0.2 mm Z-hop, 98% flow, fan on.
 - **Bed adhesion:** None, Brim or Raft; the skirt is a separate switch.
 - **Print:** ⌘P slices, asks whether to start printing, and sends the file over
   Wi-Fi. The printer is found automatically the first time; its address is in

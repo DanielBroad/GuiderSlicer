@@ -4,20 +4,6 @@ import Foundation
 import XCTest
 
 final class PrinterTests: XCTestCase {
-    func testCRC32MatchesZlib() {
-        XCTAssertEqual(CRC32.checksum(Data("123456789".utf8)), 0xCBF4_3926)
-        XCTAssertEqual(CRC32.checksum(Data()), 0)
-    }
-
-    func testPacketLayout() {
-        let p = FlashForgePrinter.packet(Data("G1 X1\n".utf8), number: 3)
-        XCTAssertEqual(p.count, 16 + 4096)
-        XCTAssertEqual([UInt8](p.prefix(16)), [0x5A, 0x5A, 0xA5, 0xA5, 0, 0, 0, 3, 0, 0, 0, 6]
-            + withUnsafeBytes(of: CRC32.checksum(Data("G1 X1\n".utf8)).bigEndian) { [UInt8]($0) })
-        XCTAssertEqual(String(decoding: p[16..<22], as: UTF8.self), "G1 X1\n")
-        XCTAssertTrue(p[22...].allSatisfy { $0 == 0 })
-    }
-
     func testSafeFileName() {
         XCTAssertEqual(FlashForgePrinter.safeFileName("Ring Doorbell (wired) spacer v2.gx"), "Ring Doorbell (wired) spacer v2.gx")
         XCTAssertEqual(FlashForgePrinter.safeFileName("a/b:c é.GX"), "b_c _.gx")
@@ -42,9 +28,28 @@ final class PrinterTests: XCTestCase {
         XCTAssertEqual(s.summary, "Printing Line Lok Simple v3.gx (12%)")
     }
 
+    /// After a network upload the printer reported a bare BUILDING while its screen said Ready.
+    func testBareBuildingAfterUploadCountsAsReady() {
+        let m119 = "CMD M119 Received.\r\nEndstop: X-max:0 Y-max:0 Z-max:1\r\nStatus: S:0 L:0 J:0 F:0\r\nMachineStatus: BUILDING\r\nMoveMode: READY\r\nCurrentFile:\r\nLED:1 \r\nok\r\n"
+        let m27 = "CMD M27 Received.\r\nSD printing byte 0/0\r\nok\r\n"
+        let idle = FlashForgePrinter.parseStatus(m119: m119, m27: m27, m105: "CMD M105 Received.\r\nT0:53 /0 B:34/0\r\nok\r\n")
+        XCTAssertEqual(idle.nozzleTarget, 0)
+        XCTAssertEqual(idle.bedTarget, 0)
+        XCTAssertTrue(idle.isReady)
+        XCTAssertEqual(idle.summary, "Ready")
+
+        let heating = FlashForgePrinter.parseStatus(m119: m119, m27: m27, m105: "CMD M105 Received.\r\nT0:53 /210 B:34/40\r\nok\r\n")
+        XCTAssertFalse(heating.isReady)
+        let moving = FlashForgePrinter.parseStatus(m119: m119.replacingOccurrences(of: "MoveMode: READY", with: "MoveMode: MOVING"),
+                                                   m27: m27, m105: "CMD M105 Received.\r\nT0:53 /0 B:34/0\r\nok\r\n")
+        XCTAssertFalse(moving.isReady)
+    }
+
     func testParseFileList() {
         let list = FakePrinter.fileList(["/data/DuoSpacer v1.gx", "/data/Ring Doorbell (wired) spacer v2.gx"])
         XCTAssertEqual(FlashForgePrinter.parseFileList(list), ["/data/DuoSpacer v1.gx", "/data/Ring Doorbell (wired) spacer v2.gx"])
+        XCTAssertEqual(FlashForgePrinter.fileListCount(Data("CMD M661 Received.\r\nok\r\n".utf8) + list), 2)
+        XCTAssertNil(FlashForgePrinter.fileListCount(Data("CMD M661 Received.\r\nok\r\n".utf8)))
     }
 
     func testParseDiscoveryReply() {
@@ -83,7 +88,8 @@ final class PrinterTests: XCTestCase {
     }
 }
 
-/// A stand-in Guider II on localhost that accepts FlashPrint-style packets.
+/// A stand-in Guider II on localhost. Like the real one (firmware V1.5.5), it
+/// stores exactly the number of bytes M28 announced, then reads commands again.
 final class FakePrinter: @unchecked Sendable {
     let port: UInt16
     private let listener: Int32
@@ -138,7 +144,7 @@ final class FakePrinter: @unchecked Sendable {
 
     private func handle(_ fd: Int32) {
         var buf = Data()
-        var upload: (path: String, size: Int, data: Data, next: UInt32)?
+        var upload: (path: String, size: Int, data: Data)?
         func reply(_ s: String) { reply(Data(s.utf8)) }
         func reply(_ d: Data) { _ = d.withUnsafeBytes { send(fd, $0.baseAddress, d.count, 0) } }
 
@@ -150,16 +156,11 @@ final class FakePrinter: @unchecked Sendable {
 
             while true {
                 if var u = upload, u.data.count < u.size {
-                    guard buf.count >= 4112 else { break }
-                    let header = [UInt8](buf.prefix(16))
-                    let word = { (i: Int) in header[i..<i + 4].reduce(UInt32(0)) { $0 << 8 | UInt32($1) } }
-                    let len = Int(word(8))
-                    let payload = buf.subdata(in: buf.startIndex + 16..<buf.startIndex + 16 + len)
-                    guard word(0) == 0x5A5A_A5A5, word(4) == u.next, word(12) == CRC32.checksum(payload) else { return }
-                    u.data.append(payload)
-                    u.next += 1
+                    guard !buf.isEmpty else { break }
+                    let take = min(u.size - u.data.count, buf.count)
+                    u.data.append(buf.prefix(take))
+                    buf.removeFirst(take)
                     upload = u
-                    buf.removeFirst(4112)
                     continue
                 }
                 guard let nl = buf.range(of: Data("\r\n".utf8)) else { break }
@@ -178,12 +179,12 @@ final class FakePrinter: @unchecked Sendable {
                 case "M105": reply(head + "T0:25 /0 B:22/0\r\nok\r\n")
                 case "M28":
                     let parts = cmd.split(separator: " ", maxSplits: 2)
-                    upload = (String(parts[2]), Int(parts[1]) ?? 0, Data(), 0)
-                    reply(head + "ok\r\n")
+                    upload = (String(parts[2]), Int(parts[1]) ?? 0, Data())
+                    reply(head + "Writing to file: \(parts[2])\r\nok\r\n")
                 case "M29":
                     if let u = upload, u.data.count == u.size {
                         lock.withLock { _received[u.path] = u.data }
-                        reply(head + "ok\r\n")
+                        reply(head + "Done saving file.\r\nok\r\n")
                     } else {
                         reply(head + "File Is Not Aviable\r\n")
                     }
@@ -224,5 +225,27 @@ extension LivePrinterTests {
             throw XCTSkip("GUIDER_PRINTER_HOST not set")
         }
         XCTAssertTrue(FlashForgePrinter.scanLocalSubnets().contains(host))
+    }
+}
+
+extension LivePrinterTests {
+    /// Uploads a sliced 10 mm cube as "GuiderSlicer test cube.gx" without printing it.
+    /// GUIDER_PRINTER_HOST=… GUIDER_PRINTER_UPLOAD=1 swift test --filter testRealUpload
+    func testRealUpload() async throws {
+        guard let host = ProcessInfo.processInfo.environment["GUIDER_PRINTER_HOST"],
+              ProcessInfo.processInfo.environment["GUIDER_PRINTER_UPLOAD"] == "1" else {
+            throw XCTSkip("GUIDER_PRINTER_HOST and GUIDER_PRINTER_UPLOAD=1 not set")
+        }
+        guard let engine = Slicer.findEngine(userPath: nil) else { throw XCTSkip("PrusaSlicer not installed") }
+        let cube = EndToEndTests().cube(10)
+        let out = try await Slicer.slice(mesh: PlacedModel(name: "cube", mesh: cube).placedMesh,
+                                         settings: PrintSettings(), thumbnailBMP: nil, engine: engine)
+        let started = Date()
+        try await FlashForgePrinter.send(out.gx, as: "GuiderSlicer test cube.gx", to: host, startPrint: false)
+        print("Uploaded \(out.gx.count) bytes in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+        let files = try await FlashForgePrinter.files(host: host)
+        XCTAssertTrue(files.contains("/data/GuiderSlicer test cube.gx"))
+        let status = try await FlashForgePrinter.status(host: host)
+        XCTAssertTrue(status.isReady, "uploading must not start a print: \(status.summary)")
     }
 }

@@ -7,7 +7,7 @@ public enum PrinterError: LocalizedError {
     case timedOut(String)
     case refused(String, String)
     case busy(String)
-    case notSaved(String)
+    case notSaved(String, String)
 
     public var errorDescription: String? {
         switch self {
@@ -21,8 +21,8 @@ public enum PrinterError: LocalizedError {
             return "The printer refused \(command): \(reply.isEmpty ? "no reply" : reply)"
         case .busy(let status):
             return "The printer is busy: \(status). Send the file when it has finished."
-        case .notSaved(let name):
-            return "The printer didn't save \(name)."
+        case .notSaved(let name, let why):
+            return "The printer didn't save \(name): \(why)"
         }
     }
 }
@@ -42,12 +42,29 @@ public struct PrinterStatus: Sendable, Equatable {
     public var percentDone: Int?
     public var nozzleTemp: Int?
     public var bedTemp: Int?
+    /// READY when the axes are still.
+    public var moveMode: String = ""
+    public var nozzleTarget: Int?
+    public var bedTarget: Int?
 
-    public var isReady: Bool { machineStatus == "READY" || machineStatus == "BUILDING_COMPLETED" }
+    /// Free to take a file. Besides READY, the Guider II (V1.5.5) can report a
+    /// bare BUILDING after a network upload while its screen says Ready; that
+    /// counts as free only with no file open, nothing moving and both heaters off.
+    public var isReady: Bool {
+        switch machineStatus {
+        case "READY", "BUILDING_COMPLETED":
+            return true
+        case "BUILDING":
+            return currentFile == nil && moveMode == "READY" && (nozzleTarget ?? 1) == 0 && (bedTarget ?? 1) == 0
+        default:
+            return false
+        }
+    }
 
     public var summary: String {
         switch machineStatus {
         case "READY": return "Ready"
+        case "BUILDING" where isReady: return "Ready"
         case "BUILDING_COMPLETED": return "Finished printing"
         case "BUILDING_FROM_SD":
             let file = currentFile.map { ($0 as NSString).lastPathComponent } ?? "a file"
@@ -111,11 +128,19 @@ public enum FlashForgePrinter {
             let status = try c.status()
             guard status.isReady else { throw PrinterError.busy(status.summary) }
 
-            var saved = false
-            for format in UploadFormat.allCases where !saved {
-                saved = try c.upload(data, name: name, format: format, progress: progress)
+            let reply = try c.upload(data, name: name, progress: progress)
+            guard reply.contains("Done saving") else {
+                throw PrinterError.notSaved(name, Connection.message(reply).isEmpty ? "no confirmation" : Connection.message(reply))
             }
-            guard saved, try c.listFiles().contains("/data/\(name)") else { throw PrinterError.notSaved(name) }
+            // A just-saved file can take a moment to appear in the list.
+            var files = try c.listFiles()
+            for _ in 0..<3 where !files.contains("/data/\(name)") {
+                Thread.sleep(forTimeInterval: 1)
+                files = try c.listFiles()
+            }
+            guard files.contains("/data/\(name)") else {
+                throw PrinterError.notSaved(name, "it isn't in the printer's file list (\(files.count) files)")
+            }
             if startPrint {
                 try c.expectOK(c.command("M23 0:/user/\(name)"), command: "the print")
             }
@@ -196,27 +221,6 @@ public enum FlashForgePrinter {
 
     // MARK: Helpers, internal for tests
 
-    enum UploadFormat: CaseIterable {
-        /// FlashPrint's: 16-byte header (magic, packet number, length, CRC-32,
-        /// big-endian) and 4096 bytes of data, zero-padded.
-        case packets
-        /// The file's bytes as they are, as newer firmware expects.
-        case raw
-    }
-
-    static let packetMagic: UInt32 = 0x5A5A_A5A5
-    static let packetSize = 4096
-
-    static func packet(_ chunk: Data, number: UInt32) -> Data {
-        var out = Data(capacity: 16 + packetSize)
-        for v in [packetMagic, number, UInt32(chunk.count), CRC32.checksum(chunk)] {
-            withUnsafeBytes(of: v.bigEndian) { out.append(contentsOf: $0) }
-        }
-        out.append(chunk)
-        out.append(Data(count: packetSize - chunk.count))
-        return out
-    }
-
     /// Names the printer stores safely: ASCII, no path separators, ending .gx.
     public static func safeFileName(_ name: String) -> String {
         var base = (name as NSString).lastPathComponent
@@ -238,6 +242,7 @@ public enum FlashForgePrinter {
     static func parseStatus(m119: String, m27: String, m105: String) -> PrinterStatus {
         let f = fields(m119)
         var s = PrinterStatus(machineStatus: f["MachineStatus"] ?? "")
+        s.moveMode = f["MoveMode"] ?? ""
         if let file = f["CurrentFile"], !file.isEmpty { s.currentFile = file }
         if let r = m27.range(of: #"byte (\d+)/(\d+)"#, options: .regularExpression) {
             let nums = m27[r].dropFirst(5).split(separator: "/").compactMap { Int($0) }
@@ -249,6 +254,13 @@ public enum FlashForgePrinter {
         }
         s.nozzleTemp = temp("T0")
         s.bedTemp = temp("B")
+        // "T0:53 /0 B:34/0": the target follows each "/".
+        func target(_ key: String) -> Int? {
+            guard let r = m105.range(of: key + #":\s*\d+\s*/\s*(\d+)"#, options: .regularExpression) else { return nil }
+            return Int(m105[r].split(separator: "/").last!.trimmingCharacters(in: .whitespaces))
+        }
+        s.nozzleTarget = target("T0")
+        s.bedTarget = target("B")
         return s
     }
 
@@ -272,6 +284,14 @@ public enum FlashForgePrinter {
             i += 1
         }
         return names
+    }
+
+    /// The entry count in an M661 list's header, once the header has arrived.
+    static func fileListCount(_ bytes: Data) -> Int? {
+        let b = [UInt8](bytes)
+        let magic: [UInt8] = [0x44, 0xAA, 0xAA, 0x44]
+        guard b.count >= 8, let i = (0...(b.count - 8)).first(where: { Array(b[$0..<$0 + 4]) == magic }) else { return nil }
+        return b[(i + 4)..<(i + 8)].reduce(0) { $0 << 8 | Int($1) }
     }
 
     private static func fields(_ reply: String) -> [String: String] {
@@ -445,35 +465,52 @@ public enum FlashForgePrinter {
 
         func listFiles() throws -> [String] {
             _ = try commandData("M661")
-            // The list follows the "ok"; read until it stops arriving.
-            while try read(wait: 0.5) > 0 {}
-            let list = FlashForgePrinter.parseFileList(buffer)
+            // The list follows the "ok": "D\u{AA}\u{AA}D", a 4-byte count, then
+            // the entries. Read until all of them are in, or it stops arriving.
+            let deadline = Date().addingTimeInterval(timeout)
+            var list = FlashForgePrinter.parseFileList(buffer)
+            while list.count < (FlashForgePrinter.fileListCount(buffer) ?? 0) || FlashForgePrinter.fileListCount(buffer) == nil,
+                  Date() < deadline, try read(wait: 0.5) > 0 {
+                list = FlashForgePrinter.parseFileList(buffer)
+            }
             buffer.removeAll()
             return list
         }
 
-        /// Returns whether the printer accepted the file.
-        func upload(_ data: Data, name: String, format: UploadFormat,
-                    progress: @Sendable (Double) -> Void) throws -> Bool {
+        /// About how long the printer takes to store what it has been sent.
+        static func saveDelay(bytes: Int) -> Double { 1 + Double(bytes) / 200_000 }
+
+        /// Sends the file's bytes, exactly as many as M28 announced: the Guider II
+        /// counts them and reads whatever follows as commands. (FlashForge's
+        /// older 4096-byte packets with a CRC header are NOT what this firmware
+        /// takes: their extra bytes swallow the M29 and leave it stuck in BUILDING.)
+        /// Returns the printer's reply to M29: "Done saving file." when it worked.
+        func upload(_ data: Data, name: String, progress: @Sendable (Double) -> Void) throws -> String {
             try expectOK(command("M28 \(data.count) 0:/user/\(name)"), command: "the upload")
             progress(0)
-            var offset = 0, number: UInt32 = 0
+            var offset = 0, chunks = 0
             while offset < data.count {
-                let end = min(offset + FlashForgePrinter.packetSize, data.count)
-                let chunk = data.subdata(in: offset..<end)
-                try write(format == .packets ? FlashForgePrinter.packet(chunk, number: number) : chunk)
+                let end = min(offset + 4096, data.count)
+                try write(data.subdata(in: offset..<end))
                 offset = end
-                number += 1
-                if number % 16 == 0 {
-                    // Keep the receive side drained; packet acknowledgements aren't needed.
+                chunks += 1
+                if chunks % 16 == 0 {
+                    // The printer doesn't acknowledge chunks; just keep the receive side drained.
                     try read(wait: 0)
                     if buffer.count > 65536 { buffer.removeAll() }
                     progress(Double(offset) / Double(data.count))
                 }
             }
             progress(1)
-            let reply = try command("M29", wait: 30)
-            return reply.hasSuffix("ok\r\n") || reply.hasSuffix("ok\n")
+            // The printer ignores an M29 that arrives while it is still writing
+            // the file to storage (seen on V1.5.5: 350 KB sent in 0.1 s, M29 lost;
+            // the same M29 three seconds later answered at once). Give it time to
+            // catch up, then ask, and ask again if it stays quiet.
+            Thread.sleep(forTimeInterval: Self.saveDelay(bytes: data.count))
+            for _ in 0..<4 {
+                if let reply = try? command("M29", wait: 8) { return reply }
+            }
+            throw PrinterError.timedOut("M29")
         }
     }
 
@@ -541,20 +578,5 @@ final class Locked<Value>: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return body(&value)
-    }
-}
-
-/// CRC-32 (IEEE, as zlib's crc32).
-enum CRC32 {
-    private static let table: [UInt32] = (0..<256).map { n in
-        var c = UInt32(n)
-        for _ in 0..<8 { c = c & 1 != 0 ? 0xEDB8_8320 ^ (c >> 1) : c >> 1 }
-        return c
-    }
-
-    static func checksum(_ data: Data) -> UInt32 {
-        var c: UInt32 = 0xFFFF_FFFF
-        for b in data { c = table[Int((c ^ UInt32(b)) & 0xFF)] ^ (c >> 8) }
-        return c ^ 0xFFFF_FFFF
     }
 }

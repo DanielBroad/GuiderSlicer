@@ -28,15 +28,16 @@ removes the Rosetta support it needs.
   byte against a FlashPrint 5 file in the tests.
 - **Wi-Fi:** `FlashForgePrinter.swift` speaks FlashPrint's network protocol:
   discovery by a multicast probe to `225.0.0.9:19000`, then `~M…` commands on
-  TCP port 8899 (`M601` take control, `M119`/`M27`/`M105` status, `M28` upload in
-  4096-byte packets with a CRC-32 header, `M29` save, `M661` file list, `M23`
-  print, `M602` release). It refuses to send while the printer is printing.
+  TCP port 8899 (`M601` take control, `M119`/`M27`/`M105` status, `M28 <size>`
+  then exactly that many raw bytes, `M29` save, `M661` file list, `M23` print,
+  `M602` release). It refuses to send while the printer is printing.
 
 ## Build
 
 ```bash
 swift test
 GUIDER_PRINTER_HOST=192.168.86.37 swift test --filter LivePrinterTests  # read-only checks against the printer
+GUIDER_PRINTER_HOST=192.168.86.37 GUIDER_PRINTER_UPLOAD=1 swift test --filter testRealUpload  # uploads a test cube, no print
 swift scripts/make-icon.swift     # redraw Resources/AppIcon.icns
 ./scripts/build-app.sh            # build/GuiderSlicer.app
 ./scripts/build-app.sh --install  # and copy it to /Applications

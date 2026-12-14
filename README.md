@@ -4,6 +4,8 @@ A small, native Mac replacement for FlashPrint, for one printer: the FlashForge
 Guider II. Open a model, place it on the bed, pick a handful of settings, and
 save a `.gx` file for a USB stick or send it to the printer over Wi-Fi.
 
+![GuiderSlicer with four TPU rings on the Guider II bed, one selected, and the print settings in the side panel](docs/screenshot.png)
+
 FlashPrint for Mac is Intel-only, its last release (5.8.7) is final, and macOS 28
 removes the Rosetta support it needs.
 

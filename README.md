@@ -48,6 +48,8 @@ swift scripts/make-icon.swift     # redraw Resources/AppIcon.icns
 - **Add models:** ⌘O, or drop STL, OBJ or 3MF files on the window.
 - **View (as FlashPrint):** drag empty space to pan, right-drag to rotate (or
   ⌥-drag on a trackpad), and scroll or pinch to zoom. Reset View is ⌘0.
+- **Open Recent:** File → Open Recent lists the last 10 model files added,
+  newest first, to put one on the bed again. They also show in the Dock menu.
 - **Arrange (⇧⌘A):** lays out every model on the bed, 5 mm apart and centred,
   largest first, turning a model 90° if that's the only way it fits.
 - **Print time:** the status bar shows the estimated time, filament length and

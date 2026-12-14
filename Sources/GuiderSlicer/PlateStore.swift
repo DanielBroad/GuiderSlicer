@@ -130,11 +130,37 @@ final class PlateStore: ObservableObject {
                 model.position = freeSpot(for: model)
                 models.append(model)
                 selectedID = model.id
+                recent.add(url)
+                NSDocumentController.shared.noteNewRecentDocumentURL(url)
             } catch {
                 errorMessage = "\(url.lastPathComponent): \(error.localizedDescription)"
             }
         }
+        recentFiles = recent.urls
         changed()
+    }
+
+    // MARK: Recent files
+
+    private let recent = RecentFiles()
+    /// Model files added lately, newest first, for File > Open Recent.
+    @Published private(set) var recentFiles: [URL] = RecentFiles().urls
+
+    /// Adds a recent file to the bed again; drops it from the list if it has gone.
+    func openRecent(_ url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            recent.remove(url)
+            recentFiles = recent.urls
+            errorMessage = "\(url.lastPathComponent) isn't at \(url.deletingLastPathComponent().path) any more, so it's been taken off the list."
+            return
+        }
+        add(urls: [url])
+    }
+
+    func clearRecentFiles() {
+        recent.clear()
+        NSDocumentController.shared.clearRecentDocuments(nil)
+        recentFiles = []
     }
 
     /// The free spot nearest the centre of the bed. When there's none, to the

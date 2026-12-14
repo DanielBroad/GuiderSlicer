@@ -17,6 +17,18 @@ struct GuiderSlicerApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Add Model…") { store.showOpenPanel() }
                     .keyboardShortcut("o")
+                Menu("Open Recent") {
+                    let titles = RecentFiles.titles(for: store.recentFiles)
+                    ForEach(Array(store.recentFiles.enumerated()), id: \.element) { i, url in
+                        Button(titles[i]) { store.openRecent(url) }
+                            .help(url.path)
+                    }
+                    if !store.recentFiles.isEmpty { Divider() }
+                    Button("Clear Menu") { store.clearRecentFiles() }
+                        .disabled(store.recentFiles.isEmpty)
+                }
+                // The menu bar can miss a reorder; rebuild the submenu whenever the list changes.
+                .id(store.recentFiles)
                 Button("Clear Bed") { store.removeAll() }
                     .keyboardShortcut(.delete, modifiers: [.command, .shift])
                     .disabled(store.models.isEmpty)

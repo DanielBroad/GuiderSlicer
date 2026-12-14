@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @ObservedObject var store: PlateStore
+    @Environment(\.openWindow) private var openWindow
     @State private var dropTargeted = false
 
     var body: some View {
@@ -95,6 +96,8 @@ struct ContentView: View {
             Button { store.sliceAndSave() } label: { Label("Save", systemImage: "square.and.arrow.down") }
                 .help("Slice and save a .gx file for the Guider II (⌘E)")
                 .disabled(busy)
+            Button { openWindow(id: PrinterFilesCommand.windowID) } label: { Label("Printer Files", systemImage: "tray.full") }
+                .help("See and print the files stored on the printer (⇧⌘P)")
             Button { store.sliceAndSend() } label: { Label("Print", systemImage: "printer") }
                 .help("Slice and send to the Guider II over Wi-Fi (⌘P)")
                 .disabled(busy)

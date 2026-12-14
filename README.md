@@ -30,7 +30,7 @@ removes the Rosetta support it needs.
   discovery by a multicast probe to `225.0.0.9:19000`, then `~M…` commands on
   TCP port 8899 (`M601` take control, `M119`/`M27`/`M105` status, `M28 <size>`
   then exactly that many raw bytes, `M29` save, `M661` file list, `M23` print,
-  `M602` release). It refuses to send while the printer is printing.
+  `M602` release, `M662` thumbnail). It refuses to send while the printer is printing.
 
 ## Build
 
@@ -60,6 +60,11 @@ swift scripts/make-icon.swift     # redraw Resources/AppIcon.icns
   Wi-Fi. The printer is found automatically the first time; its address is in
   Settings (⌘,), with Find and Test buttons.
 - **Slice and Save:** ⌘E writes the `.gx`, for a USB stick.
+- **Printer Files (⇧⌘P):** the files stored on the printer, with their
+  thumbnails and the printer's status. Select one and press Print (or
+  double-click it) to print it; Upload copies `.gx` files from the Mac without
+  printing. Deleting has to be done on the printer's screen: the firmware
+  accepts `M30` but deletes nothing, and no delete command is known.
 - **Layer preview:** ⌘L slices and shows the toolpath, coloured by feature
   (walls, infill, top surface, support, skirt). Drag the slider or press ↑ and ↓
   to step through the layers; Edit Models (or ⌘L) goes back. Save and Print

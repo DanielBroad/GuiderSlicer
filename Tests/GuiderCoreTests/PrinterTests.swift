@@ -52,6 +52,14 @@ final class PrinterTests: XCTestCase {
         XCTAssertNil(FlashForgePrinter.fileListCount(Data("CMD M661 Received.\r\nok\r\n".utf8)))
     }
 
+    func testParsePreview() {
+        let bmp = BMP.blankThumbnail()
+        var reply = Data("CMD M662 Received.\r\nok\r\n".utf8) + Data([0x2A, 0x2A, 0xA2, 0xA2])
+        reply += withUnsafeBytes(of: UInt32(bmp.count).bigEndian) { Data($0) }
+        XCTAssertNil(FlashForgePrinter.parsePreview(reply + bmp.prefix(100)))
+        XCTAssertEqual(FlashForgePrinter.parsePreview(reply + bmp), bmp)
+    }
+
     func testParseDiscoveryReply() {
         var reply = Data("Guider II".utf8)
         reply.append(Data(count: 131))
@@ -78,6 +86,23 @@ final class PrinterTests: XCTestCase {
         }
         XCTAssertFalse(printer.commands.contains { $0.hasPrefix("M28") })
         XCTAssertEqual(printer.commands.last, "M602")
+    }
+
+    func testThumbnailsAndPrintStoredFile() async throws {
+        let printer = try FakePrinter()
+        let host = "127.0.0.1:\(printer.port)"
+        let thumbs = try await FlashForgePrinter.thumbnails(host: host, paths: ["/data/a.gx", "/data/b c.gx"])
+        XCTAssertEqual(Set(thumbs.keys), ["/data/a.gx", "/data/b c.gx"])
+        XCTAssertEqual(thumbs["/data/a.gx"], BMP.blankThumbnail())
+        try await FlashForgePrinter.print(host: host, path: "/data/b c.gx")
+        XCTAssertTrue(printer.commands.contains("M23 0:/user/b c.gx"))
+
+        let busy = try FakePrinter(status: "BUILDING_FROM_SD")
+        do {
+            try await FlashForgePrinter.print(host: "127.0.0.1:\(busy.port)", path: "/data/a.gx")
+            XCTFail("started a print while printing")
+        } catch PrinterError.busy {}
+        XCTAssertFalse(busy.commands.contains { $0.hasPrefix("M23") })
     }
 
     func testStatus() async throws {
@@ -189,6 +214,10 @@ final class FakePrinter: @unchecked Sendable {
                         reply(head + "File Is Not Aviable\r\n")
                     }
                     upload = nil
+                case "M662":
+                    let bmp = BMP.blankThumbnail()
+                    reply(head + "ok\r\n")
+                    reply(Data([0x2A, 0x2A, 0xA2, 0xA2]) + withUnsafeBytes(of: UInt32(bmp.count).bigEndian) { Data($0) } + bmp)
                 case "M661":
                     let names = lock.withLock { _received.keys.map { $0.replacingOccurrences(of: "0:/user/", with: "/data/") } }
                     reply(head + "ok\r\n")
@@ -216,6 +245,10 @@ final class LivePrinterTests: XCTestCase {
         let files = try await FlashForgePrinter.files(host: host)
         print("Files:", files.count, files.prefix(3))
         XCTAssertFalse(files.isEmpty)
+        let thumbs = try await FlashForgePrinter.thumbnails(host: host, paths: Array(files.prefix(3)))
+        print("Thumbnails:", thumbs.mapValues(\.count))
+        XCTAssertEqual(thumbs.count, min(3, files.count))
+        XCTAssertTrue(thumbs.values.allSatisfy { $0.prefix(2) == Data("BM".utf8) })
     }
 }
 

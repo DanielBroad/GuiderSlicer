@@ -117,6 +117,32 @@ public enum FlashForgePrinter {
         }
     }
 
+    /// The 80 × 60 BMP thumbnails of files on the printer (paths as `files` gives
+    /// them), fetched in one connection. Files without one are left out.
+    public static func thumbnails(host: String, paths: [String]) async throws -> [String: Data] {
+        try await run(host: host, timeout: 10) { c in
+            try c.takeControl()
+            defer { c.releaseControl() }
+            var out = [String: Data]()
+            for path in paths {
+                if let bmp = try c.preview(path) { out[path] = bmp }
+            }
+            return out
+        }
+    }
+
+    /// Starts printing a file already on the printer. Refuses while it's busy.
+    public static func print(host: String, path: String) async throws {
+        let name = (path as NSString).lastPathComponent
+        try await run(host: host) { c in
+            try c.takeControl()
+            defer { c.releaseControl() }
+            let status = try c.status()
+            guard status.isReady else { throw PrinterError.busy(status.summary) }
+            try c.expectOK(c.command("M23 0:/user/\(name)"), command: "the print")
+        }
+    }
+
     /// Copies a .gx file to the printer's storage and, if asked, starts printing it.
     /// Refuses while the printer is printing. `progress` is called with 0…1.
     public static func send(_ data: Data, as fileName: String, to host: String, startPrint: Bool,
@@ -284,6 +310,17 @@ public enum FlashForgePrinter {
             i += 1
         }
         return names
+    }
+
+    /// The image in an M662 reply's data: "**\u{A2}\u{A2}", a 4-byte length, then
+    /// the bytes. Nil until all of it has arrived.
+    static func parsePreview(_ bytes: Data) -> Data? {
+        let b = [UInt8](bytes)
+        let magic: [UInt8] = [0x2A, 0x2A, 0xA2, 0xA2]
+        guard b.count >= 8, let i = (0...(b.count - 8)).first(where: { Array(b[$0..<$0 + 4]) == magic }) else { return nil }
+        let len = b[(i + 4)..<(i + 8)].reduce(0) { $0 << 8 | Int($1) }
+        guard len > 0, i + 8 + len <= b.count else { return nil }
+        return Data(b[(i + 8)..<(i + 8 + len)])
     }
 
     /// The entry count in an M661 list's header, once the header has arrived.
@@ -475,6 +512,17 @@ public enum FlashForgePrinter {
             }
             buffer.removeAll()
             return list
+        }
+
+        func preview(_ path: String) throws -> Data? {
+            _ = try commandData("M662 \(path)")
+            let deadline = Date().addingTimeInterval(3)
+            var image = FlashForgePrinter.parsePreview(buffer)
+            while image == nil, Date() < deadline, try read(wait: 0.5) > 0 {
+                image = FlashForgePrinter.parsePreview(buffer)
+            }
+            buffer.removeAll()
+            return image
         }
 
         /// About how long the printer takes to store what it has been sent.

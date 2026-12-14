@@ -30,6 +30,7 @@ struct GuiderSlicerApp: App {
                 Button("Slice and Send to Printer…") { store.sliceAndSend() }
                     .keyboardShortcut("p")
                     .disabled(store.models.isEmpty || store.isSlicing || store.sendProgress != nil)
+                PrinterFilesCommand()
             }
             CommandGroup(before: .toolbar) {
                 Button(store.showPreview ? "Show Models" : "Show Layer Preview") { store.togglePreview() }
@@ -63,6 +64,11 @@ struct GuiderSlicerApp: App {
                     .disabled(store.selectedIndex == nil)
             }
         }
+
+        Window("Printer Files", id: PrinterFilesCommand.windowID) {
+            PrinterFilesView()
+        }
+        .defaultSize(width: 720, height: 520)
 
         Settings {
             PreferencesView()
@@ -188,5 +194,16 @@ private struct PrinterSection: View {
                 messageIsError = true
             }
         }
+    }
+}
+
+/// Opens the Printer Files window (⇧⌘P).
+struct PrinterFilesCommand: View {
+    static let windowID = "printer-files"
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("Printer Files…") { openWindow(id: Self.windowID) }
+            .keyboardShortcut("p", modifiers: [.command, .shift])
     }
 }

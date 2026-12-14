@@ -75,7 +75,9 @@ struct ContentView: View {
         }
         // The window's name, centred between the bed and selection groups; the
         // system title is hidden (ToolbarLabels). Before macOS 26 there are no
-        // flexible spaces, so it goes in the centre slot instead.
+        // flexible spaces, so it goes in the centre slot instead. The macOS 26 SDK
+        // comes with Swift 6.2 (Xcode 26); older SDKs build only the fallback.
+        #if compiler(>=6.2)
         if #available(macOS 26, *) {
             ToolbarSpacer(.flexible)
             ToolbarItem { windowTitle }.sharedBackgroundVisibility(.hidden)
@@ -83,6 +85,9 @@ struct ContentView: View {
         } else {
             ToolbarItem(placement: .principal) { windowTitle }
         }
+        #else
+        ToolbarItem(placement: .principal) { windowTitle }
+        #endif
         ToolbarItemGroup {
             let none = !store.hasSelection || store.showPreview
             Button { store.duplicateSelected() } label: { Label("Duplicate", systemImage: "plus.square.on.square") }

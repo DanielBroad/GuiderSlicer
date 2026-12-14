@@ -7,7 +7,12 @@ on:
 
 jobs:
   test:
-    runs-on: macos-15
+    # macos-15 builds with Xcode 16 (the oldest supported); macos-26 with the
+    # current SDK, which compiles the macOS 26 toolbar.
+    strategy:
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       # PrusaSlicer isn't installed here, so the end-to-end slicing tests skip;

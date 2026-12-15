@@ -415,7 +415,7 @@ final class PlateStore: ObservableObject {
         }
     }
 
-    private var plateName: String { models.count == 1 ? models[0].name : "Plate" }
+    private var plateName: String { PlateCheck.fileName(models) }
 
     private var plateReady: Bool {
         guard !models.isEmpty, !isSlicing, sendProgress == nil else { return false }

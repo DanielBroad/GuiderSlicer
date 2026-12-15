@@ -108,6 +108,16 @@ final class PlateTests: XCTestCase {
         m.scale = 31
         XCTAssertTrue(PlateCheck.problems([m]).contains("Big is taller than the printer's 300 mm."))
     }
+
+    func testPlateFileName() {
+        let belt = PlacedModel(name: "Belt v7", mesh: MeshTests.tetra)
+        let clip = PlacedModel(name: "Clip", mesh: MeshTests.tetra)
+        XCTAssertEqual(PlateCheck.fileName([]), "Plate")
+        XCTAssertEqual(PlateCheck.fileName([belt]), "Belt v7")
+        XCTAssertEqual(PlateCheck.fileName([belt, belt.duplicated(), belt.duplicated(), belt.duplicated()]), "Belt v7 x4")
+        XCTAssertEqual(PlateCheck.fileName([belt, clip, clip.duplicated()]), "Belt v7 +2")
+        XCTAssertEqual(FlashForgePrinter.safeFileName(PlateCheck.fileName([belt, clip])), "Belt v7 +1.gx")
+    }
 }
 
 final class GXTests: XCTestCase {

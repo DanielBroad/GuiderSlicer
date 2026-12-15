@@ -67,6 +67,17 @@ public struct PlacedModel: Identifiable, Sendable {
 }
 
 public enum PlateCheck {
+    /// The name a plate's .gx file gets, without the extension: the model's
+    /// name for one model, "Belt x4" for copies of one model, and "Belt +2"
+    /// when other models share the bed (the first model's name, plus how many
+    /// others).
+    public static func fileName(_ models: [PlacedModel]) -> String {
+        guard let first = models.first?.name else { return "Plate" }
+        if models.count == 1 { return first }
+        if models.allSatisfy({ $0.name == first }) { return "\(first) x\(models.count)" }
+        return "\(first) +\(models.count - 1)"
+    }
+
     /// A model's outline on the bed, as a rectangle.
     public struct Footprint: Sendable {
         public var min: SIMD2<Float>

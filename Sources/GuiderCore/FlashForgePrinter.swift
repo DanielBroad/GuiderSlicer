@@ -90,6 +90,7 @@ public enum FlashForgePrinter {
 
     /// When the next connection may open.
     private static let sessionGap = Locked(Date.distantPast)
+    private static let queue = SerialQueue()
 
     // MARK: Public operations
 
@@ -357,6 +358,10 @@ public enum FlashForgePrinter {
             tcpPort = p
             host = String(host[..<colon])
         }
+        // One connection at a time: a second one (the file list, say) opened
+        // during an upload takes control and leaves the printer stuck mid-file.
+        await queue.acquire()
+        defer { queue.release() }
         // A connection opened just after the last one closed loses its first
         // command, so keep them half a second apart.
         let gap = sessionGap.withLock { $0.timeIntervalSinceNow }
@@ -627,5 +632,38 @@ final class Locked<Value>: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return body(&value)
+    }
+}
+
+/// Lets one task in at a time, the rest in the order they asked.
+final class SerialQueue: @unchecked Sendable {
+    private let lock = NSLock()
+    private var busy = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if busy {
+                waiting.append(c)
+                lock.unlock()
+            } else {
+                busy = true
+                lock.unlock()
+                c.resume()
+            }
+        }
+    }
+
+    func release() {
+        lock.lock()
+        if waiting.isEmpty {
+            busy = false
+            lock.unlock()
+        } else {
+            let next = waiting.removeFirst()
+            lock.unlock()
+            next.resume()
+        }
     }
 }

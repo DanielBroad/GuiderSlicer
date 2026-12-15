@@ -77,6 +77,24 @@ final class PrinterTests: XCTestCase {
         XCTAssertTrue(printer.commands.contains("M23 0:/user/Test Part.gx"))
     }
 
+    func testConnectionsTakeTurns() async throws {
+        // Opening the file list during an upload must wait for the upload,
+        // not cut into it.
+        let printer = try FakePrinter()
+        let host = "127.0.0.1:\(printer.port)"
+        let gx = Data((0..<300_000).map { UInt8($0 % 251) })
+        async let sent: Void = FlashForgePrinter.send(gx, as: "Big.gx", to: host, startPrint: false)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        async let listed = FlashForgePrinter.files(host: host)
+        async let state = FlashForgePrinter.status(host: host)
+        try await sent
+        let files = try await listed
+        _ = try await state
+        XCTAssertEqual(printer.received["0:/user/Big.gx"], gx)
+        XCTAssertEqual(files, ["/data/Big.gx"])
+        XCTAssertEqual(printer.mostOpen, 1)
+    }
+
     func testSendRefusedWhilePrinting() async throws {
         let printer = try FakePrinter(status: "BUILDING_FROM_SD")
         do {
@@ -121,10 +139,14 @@ final class FakePrinter: @unchecked Sendable {
     private let lock = NSLock()
     private var _commands = [String]()
     private var _received = [String: Data]()
+    private var open = 0
+    private var _mostOpen = 0
     private let status: String
 
     var commands: [String] { lock.withLock { _commands } }
     var received: [String: Data] { lock.withLock { _received } }
+    /// The most connections open at once.
+    var mostOpen: Int { lock.withLock { _mostOpen } }
 
     init(status: String = "READY") throws {
         self.status = status
@@ -162,8 +184,12 @@ final class FakePrinter: @unchecked Sendable {
         while true {
             let fd = accept(listener, nil, nil)
             guard fd >= 0 else { return }
-            handle(fd)
-            close(fd)
+            lock.withLock { open += 1; _mostOpen = max(_mostOpen, open) }
+            Thread.detachNewThread { [self] in
+                handle(fd)
+                close(fd)
+                lock.withLock { open -= 1 }
+            }
         }
     }
 
